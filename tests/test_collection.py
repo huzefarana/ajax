@@ -1,0 +1,219 @@
+import copy
+import json
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from salesflo_qb.config import Config
+from salesflo_qb.domain import DataError
+from salesflo_qb.salesflo.client import Client, collect
+from salesflo_qb.salesflo.parsers import SessionExpired
+
+
+def make_page(list_text, ids, number=1, total=1, records=None):
+    template = json.loads(list_text)["rows"][0]
+    rows = []
+    for identity in ids:
+        row = copy.deepcopy(template)
+        row["id"] = str(identity)
+        row["cell"][0] = str(identity)
+        rows.append(row)
+    return json.dumps({"page": number, "total": total, "records": len(ids) if records is None else records, "rows": rows})
+
+
+class ScriptedClient:
+    config = SimpleNamespace(origin="https://synthetic.invalid")
+
+    def __init__(self, pages, details):
+        self.pages = iter(pages)
+        self.html = details
+        self.ids = []
+
+    def list(self, page, rows):
+        expected, value = next(self.pages)
+        assert expected == page
+        return value
+
+    def details(self, source_id):
+        self.ids.append(source_id)
+        return self.html
+
+
+def test_multi_page_duplicate_ids_and_two_safe_collection_runs(store, list_text, detail_text):
+    pages = [(1, make_page(list_text, [3, 2], 1, 2, 3)),
+             (2, make_page(list_text, [2, 1], 2, 2, 3)),
+             (1, make_page(list_text, [3, 2], 1, 2, 3))]
+    for _ in range(2):
+        client = ScriptedClient(pages, detail_text)
+        result = collect(client, store)
+        assert result.complete and result.discovered == 3
+        assert set(client.ids) == {"1", "2", "3"}
+    assert len(store.invoices()) == 3
+    assert all(i.source.business_date == "11 Nov 2026" and i.source.created_at.startswith("13 Nov") for i in store.invoices())
+
+
+def test_new_leading_records_trigger_bounded_resweep(store, list_text, detail_text):
+    client = ScriptedClient([
+        (1, make_page(list_text, [3, 2], 1, 2, 3)),
+        (2, make_page(list_text, [1], 2, 2, 3)),
+        (1, make_page(list_text, [5, 4], 1, 3, 5)),
+        (2, make_page(list_text, [3, 2], 2, 3, 5)),
+        (3, make_page(list_text, [1], 3, 3, 5)),
+        (1, make_page(list_text, [5, 4], 1, 3, 5)),
+    ], detail_text)
+    assert collect(client, store).discovered == 5
+    assert len(store.invoices()) == 5
+
+
+def test_empty_list_is_valid(store, list_text, detail_text):
+    empty = make_page(list_text, [], total=0, records=0)
+    result = collect(ScriptedClient([(1, empty), (1, empty)], detail_text), store)
+    assert result.discovered == 0
+
+
+def test_loop_persists_discovery_and_marks_run_incomplete(store, list_text, detail_text):
+    client = ScriptedClient([(1, make_page(list_text, [3, 2], 1, 2, 4)),
+                             (2, make_page(list_text, [3, 2], 2, 2, 4))], detail_text)
+    with pytest.raises(DataError, match="loop"):
+        collect(client, store)
+    assert len(store.invoices()) == 2
+    assert store.db.execute("SELECT status FROM sync_runs").fetchone()[0] == "incomplete"
+    assert client.ids == []
+
+
+def test_page_limit_preserves_first_page(store, list_text, detail_text):
+    client = ScriptedClient([(1, make_page(list_text, [1], 1, 50, 50))], detail_text)
+    with pytest.raises(DataError, match="limit"):
+        collect(client, store, max_pages=2)
+    assert len(store.invoices()) == 1
+
+
+def test_wrong_page_number_and_inconsistent_record_count(store, list_text, detail_text):
+    bad = ScriptedClient([(1, make_page(list_text, [1], 2, 2, 1))], detail_text)
+    with pytest.raises(DataError, match="wrong page"):
+        collect(bad, store)
+    first = make_page(list_text, [1], 1, 1, 5)
+    with pytest.raises(DataError, match="record count"):
+        collect(ScriptedClient([(1, first), (1, first)], detail_text), store)
+
+
+def test_detail_failure_keeps_other_invoices_and_raw_response(store, list_text, detail_text):
+    page = make_page(list_text, [1, 2])
+    client = ScriptedClient([(1, page), (1, page)], detail_text)
+    client.details = lambda identity: "<div>Unexpected layout</div>" if identity == "1" else detail_text
+    with pytest.raises(DataError, match="1 invoice detail"):
+        collect(client, store)
+    assert sum(i.details is not None for i in store.invoices()) == 1
+    assert store.db.execute("SELECT COUNT(*) FROM raw_responses WHERE kind='detail'").fetchone()[0] == 2
+
+
+class Response:
+    def __init__(self, status=200, text="{}"):
+        self.status_code = status
+        self.text = text
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class Session:
+    def __init__(self, responses):
+        self.cookies, self.headers = {}, {}
+        self.responses = iter(responses)
+        self.calls = []
+
+    def request(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        response = next(self.responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def make_client(responses, list_method="POST"):
+    session = Session(responses)
+    config = Config("https://synthetic.invalid", list_method, "GET", {"session": "SECRET"}, {"X-CSRF": "SECRET"})
+    return Client(config, session=session, pause=lambda _: None), session
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_confirmed_methods_timeout_tls_and_no_redirects(method):
+    response = Response()
+    client, session = make_client([response], method)
+    client.list(2, 20)
+    args, kwargs = session.calls[0]
+    assert args[0] == method
+    assert kwargs["verify"] is True and kwargs["allow_redirects"] is False
+    assert kwargs["timeout"] == (10, 30)
+    assert (kwargs["data"] if method == "POST" else kwargs["params"])["page"] == "2"
+    assert response.closed
+
+
+@pytest.mark.parametrize("response", [Response(302), Response(401), Response(200, '<input type="password">')])
+def test_http_authentication_failure_is_explicit(response):
+    client, session = make_client([response])
+    with pytest.raises(SessionExpired):
+        client.list(1, 20)
+    assert len(session.calls) == 1
+
+
+def test_transient_retry_is_bounded_and_errors_redacted():
+    client, session = make_client([Response(503), requests.Timeout("Cookie: SECRET"), Response(200, "ok")])
+    assert client.list(1, 20) == "ok"
+    assert len(session.calls) == 3
+    client, session = make_client([requests.ConnectionError("Cookie: SECRET")] * 3)
+    with pytest.raises(DataError) as caught:
+        client.list(1, 20)
+    assert "SECRET" not in str(caught.value)
+    assert len(session.calls) == 3
+
+
+def test_config_requires_explicit_methods_and_never_echoes_secrets(tmp_path):
+    path = tmp_path / "config.local.json"
+    path.write_text(json.dumps({"cookies": {"session": "SECRET"}}))
+    with pytest.raises(DataError) as caught:
+        Config.read(path)
+    assert "SECRET" not in str(caught.value)
+    path.write_text(json.dumps({"list_method": "POST", "detail_method": "GET", "headers": {"Host": "evil"}}))
+    with pytest.raises(DataError):
+        Config.read(path)
+
+
+def test_commercial_report_uses_confirmed_get_endpoint_with_safe_transport():
+    client, session = make_client([Response(200, '<table id="report"></table>')])
+    client.invoice_report('123')
+    args, kwargs = session.calls[0]
+    assert args == ('GET', 'https://synthetic.invalid/OB/invoice_reports/')
+    assert kwargs['params'] == {'reporttype': 'OrderingInvoicingReports', 'report': 'InvoiceReport',
+                                'id': '123', 'reports_access': 'true'}
+    assert kwargs['verify'] and not kwargs['allow_redirects']
+    with pytest.raises(DataError): client.invoice_report('../other')
+
+
+def test_plain_text_unauthorized_session_is_reported_as_auth_failure():
+    client, session = make_client([Response(200, 'Unauthorized Access')])
+    with pytest.raises(SessionExpired): client.invoice_report('123')
+
+
+def test_changing_payload_with_same_ids_requires_reconciliation(store, list_text, detail_text):
+    first = make_page(list_text, [1])
+    changed = json.loads(first)
+    changed["rows"][0]["cell"][10] = "3000.00000001"
+    changed = json.dumps(changed)
+    client = ScriptedClient([(1, first), (1, changed), (1, changed)], detail_text)
+    collect(client, store)
+    assert store.invoices()[0].source.amount_raw == "3000.00000001"
+
+
+def test_failed_refresh_invalidates_prior_parsed_details(store, invoice, list_text, detail_text):
+    store.save(invoice)
+    first = make_page(list_text, [9000001])
+    client = ScriptedClient([(1, first), (1, first)], detail_text)
+    def failed(identity):
+        raise DataError("Transient read exhausted retries")
+    client.details = failed
+    with pytest.raises(DataError, match="detail requests"):
+        collect(client, store)
+    assert store.invoices()[0].details is None

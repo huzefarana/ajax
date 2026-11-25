@@ -1,0 +1,242 @@
+import copy
+from datetime import date
+import json
+from threading import Event
+from types import SimpleNamespace
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, filter_dates, parse_date
+from salesflo_qb.domain import DataError
+from salesflo_qb.quickbooks.transactions import parse_invoice
+from salesflo_qb.salesflo.parsers import parse_list
+from test_invoice_preview import commercial_html, preview_inputs, posting_response
+
+
+@pytest.fixture
+def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
+    _, _, qb, _ = copy.deepcopy(preview_inputs)
+    qb['invoices'] = []
+    qb['preferences'] = {'AccountingPreferences': {'IsUsingAuditTrail': 'true'}}
+    original = json.loads(list_text)['rows'][0]
+    rows = []
+    for identity, number, order, created in [('123', 'INV-TEST', '23 Nov 2026', '24 Nov 2026 08:39:27 PM'),
+                                             ('124', 'INV-OTHER', '24 Nov 2026', '25 Nov 2026 08:39:27 PM')]:
+        row = copy.deepcopy(original)
+        row['id'] = row['cell'][0] = identity
+        for index, value in {1:'Synthetic Distributor', 2:number, 5:'Synthetic Store', 6:'NTEST',
+                             8:order, 9:created, 10:'55.355', 11:'Open'}.items(): row['cell'][index] = value
+        rows.append(row)
+    state = {'rows': rows, 'report_suffix': '', 'calls': [], 'writes': [], 'qb': qb}
+    class Client:
+        config = SimpleNamespace(origin='https://synthetic.invalid')
+        def list(self, page, rows): return json.dumps({'page':1,'total':1,'records':len(state['rows']),'rows':state['rows']})
+        def details(self, identity):
+            state['calls'].append(('details', identity))
+            number = next(row['cell'][2] for row in state['rows'] if row['id'] == identity)
+            meta = ''.join(f'<div><span class="FieldTitle">{key}</span><span class="FieldValue">{value}</span></div>'
+                           for key,value in [('Invoice Number:',number), ('Store Name:','Synthetic Store'), ('Invoice Total With Tax:','55.355')])
+            def row(values): return '<tr>' + ''.join('<td>'+v+'</td>' for v in values) + '</tr>'
+            return (meta+'<table>'+row(['S#','SKU','Units','Item Price Exclude Tax','Item Price Tax','Item Price With Tax','Total'])
+                    +row(['1','One [SKU00001]','2','10','0','10','18.45'])
+                    +row(['2','Two [SKU00002]','4','10','0','10','36.90'])+'</table><div id="divGrandTotal">55.35</div>')
+        def invoice_report(self, identity):
+            number = next(row['cell'][2] for row in state['rows'] if row['id'] == identity)
+            return commercial_html.replace('INV-TEST',number).replace('Promo A','Promo A'+state['report_suffix'])
+        def close(self): pass
+    def inspector(**kwargs): return copy.deepcopy(state['qb'])
+    service = BatchService('unused.json', qb['company_file'], review_db=tmp_path/'review.sqlite3',
+                           posting_db=tmp_path/'posting.sqlite3', client_factory=Client, inspector=inspector)
+    def writer(packet):
+        state['writes'].append(packet)
+        preview = next(row.preview for row in service.rows if row.source.invoice_number == packet['invoice_number'])
+        response = posting_response(preview,packet)
+        xml=ET.fromstring(response['response'])
+        xml.find('.//TxnID').text='FAKE-REAL-TXN-'+str(len(state['writes']))
+        response['response']=ET.tostring(xml,encoding='unicode')
+        state['qb']['invoices'].append(parse_invoice(ET.fromstring(response['response']).find('.//InvoiceRet')))
+        return response
+    service.writer = writer
+    return service,state
+
+
+def save_matches(service, row):
+    names = {'SKU00001':'Product One','SKU00002':'Product Two',DISCOUNT:'disc',ADVANCE_TAX:'adv-tax','NTEST':'Synthetic Store'}
+    choices = service.mapping_choices(row)
+    values = {(c['kind'],c['code']):next(r['ListID'] for r in c['records'] if r['FullName']==names[c['code']]) for c in choices}
+    return service.save_mappings(row,values)
+
+
+def test_invoice_date_is_distinct_from_order_date(batch_setup):
+    service,state=batch_setup
+    rows=service.fetch(date(2026,11,24),date(2026,11,24))
+    assert [r.source.source_id for r in rows]==['123']
+    assert rows[0].source.business_date=='23 Nov 2026'
+    assert rows[0].status=='Needs mapping' and not rows[0].selected
+    assert not state['writes']
+    assert parse_date('24/11/2026')==date(2026,11,24)
+    with pytest.raises(DataError): service.fetch(date(2026,11,25),date(2026,11,24))
+    bad=copy.deepcopy(rows[0].source)
+    bad.created_at='invalid'
+    with pytest.raises(DataError): filter_dates([bad],date(2026,11,24),date(2026,11,25))
+
+
+def test_saved_ids_survive_rename_and_are_company_scoped(batch_setup):
+    service,state=batch_setup
+    row=service.fetch(date(2026,11,24),date(2026,11,24))[0]
+    save_matches(service,row)
+    assert row.status=='Ready' and row.selected
+    service.qb['items'][0]['FullName']='Renamed Product'
+    service.refresh()
+    assert row.status=='Ready' and row.preview['lines'][0]['quickbooks_item']['FullName']=='Renamed Product'
+    service.company_file=r'C:\Other\Other.qbw'
+    service.qb['company_file']=service.company_file
+    service.refresh()
+    assert row.status=='Needs mapping'
+    assert not state['writes']
+
+
+def test_import_only_selected_and_skip_on_next_fetch(batch_setup):
+    service,state=batch_setup
+    rows=service.fetch(date(2026,11,24),date(2026,11,25))
+    save_matches(service,rows[0])
+    assert all(r.status=='Ready' for r in rows)
+    rows[1].selected=False
+    state['calls'].clear()
+    service.import_selected([rows[0]])
+    assert rows[0].status=='Imported'
+    assert len(state['writes'])==1 and state['writes'][0]['invoice_number']=='INV-TEST'
+    assert state['calls']==[('details','123')]
+    assert rows[1].status=='Ready' and not rows[1].selected
+    again=service.fetch(date(2026,11,24),date(2026,11,24))
+    assert again[0].status=='Already imported' and not again[0].selected
+
+
+def test_changed_report_is_not_posted(batch_setup):
+    service,state=batch_setup
+    row=service.fetch(date(2026,11,24),date(2026,11,24))[0]
+    save_matches(service,row)
+    state['report_suffix']=' changed'
+    service.import_selected([row])
+    assert row.status=='Failed' and 'changed since preview' in row.reason
+    assert not state['writes']
+
+
+def test_uncertain_write_stops_the_remaining_selection(batch_setup):
+    service,state=batch_setup
+    rows=service.fetch(date(2026,11,24),date(2026,11,25))
+    save_matches(service,rows[0])
+    calls=[]
+    def uncertain(packet): calls.append(packet); return {'result':'error','write_started':True,'stage':'lost response'}
+    service.writer=uncertain
+    service.import_selected(rows)
+    assert len(calls)==1
+    assert rows[0].status=='Outcome unknown' and rows[1].status=='Not attempted'
+
+
+def test_stop_before_first_invoice_and_wrong_company(batch_setup):
+    service,state=batch_setup
+    rows=service.fetch(date(2026,11,24),date(2026,11,25))
+    save_matches(service,rows[0])
+    stop=Event(); stop.set()
+    service.import_selected(rows,stop=stop)
+    assert all(row.status=='Not attempted' for row in rows) and not state['writes']
+    state['qb']['company_file']=r'C:\Wrong.qbw'
+    with pytest.raises(DataError,match='differs'): service.connect()
+
+
+def test_missing_mapping_and_unready_row_cannot_be_imported(batch_setup):
+    service,state=batch_setup
+    row=service.fetch(date(2026,11,24),date(2026,11,24))[0]
+    with pytest.raises(DataError,match='ready'): service.import_selected([row])
+    with pytest.raises(DataError): service.save_mappings(row,{})
+    assert not state['writes']
+
+
+def test_gui_selection_excludes_blocked_rows_and_dates_must_be_refetched(batch_setup, tmp_path, monkeypatch):
+    tk=pytest.importorskip('tkinter')
+    from salesflo_qb import gui
+    try: root=tk.Tk()
+    except tk.TclError: pytest.skip('Tk display unavailable in this test environment')
+    root.withdraw()
+    try:
+        service,state=batch_setup
+        rows=service.fetch(date(2026,11,24),date(2026,11,25))
+        save_matches(service,rows[0])
+        rows[1].status,rows[1].selected='Already imported',False
+        app=gui.App(root,settings_path=tmp_path/'settings.json')
+        app.service,app.rows=service,rows
+        app.company_file.set(service.company_file)
+        app.config_file.set(str(service.config_file))
+        app.fetched_dates=(date(2026,11,24),date(2026,11,25))
+        app.start_date.set('24/11/2026'); app.end_date.set('25/11/2026')
+        app.select_all(True)
+        assert rows[0].selected and not rows[1].selected
+        assert str(app.import_button['state'])=='normal'
+        app.select_all(False)
+        assert str(app.import_button['state'])=='disabled'
+        app.tree.focus(rows[1].source.key)
+        app.toggle_focused()
+        assert not rows[1].selected
+        app.select_all(True)
+        notices=[]
+        monkeypatch.setattr(gui.messagebox,'showinfo',lambda *a,**k:notices.append(a))
+        monkeypatch.setattr(app,'work',lambda *a,**k:pytest.fail('Started import with stale dates'))
+        app.start_date.set('25/11/2026')
+        app.import_selected()
+        assert notices and not state['writes']
+    finally: root.destroy()
+
+
+def test_prior_import_mapping_suggestions_require_explicit_save(batch_setup):
+    service,state=batch_setup
+    row=service.fetch(date(2026,11,24),date(2026,11,24))[0]
+    save_matches(service,row)
+    service.import_selected([row])
+    # A second review database can suggest IDs from the successful posting
+    # snapshot, but does not silently create approved reusable mappings.
+    service.review_db=service.review_db.with_name('fresh-review.sqlite3')
+    rows=service.fetch(date(2026,11,24),date(2026,11,24))
+    assert rows[0].status=='Needs mapping'
+    choices=service.mapping_choices(rows[0])
+    assert all(c['suggested'] and c['list_id'] for c in choices)
+    assert len(state['writes'])==1
+
+
+def test_two_distinct_bills_with_same_customer_and_amount_are_separate(batch_setup):
+    service,state=batch_setup
+    rows=service.fetch(date(2026,11,24),date(2026,11,25))
+    save_matches(service,rows[0])
+    service.import_selected(rows)
+    assert [r.status for r in rows]==['Imported','Imported']
+    assert [p['invoice_number'] for p in state['writes']]==['INV-TEST','INV-OTHER']
+    assert len({r.result['txn_id'] for r in rows})==2
+
+
+def test_gui_reconnect_clears_old_selection_and_does_not_resume_import(batch_setup,tmp_path,monkeypatch):
+    tk=pytest.importorskip('tkinter')
+    from salesflo_qb import gui
+    from salesflo_qb.salesflo import reconnect as reconnect_module
+    try: root=tk.Tk()
+    except tk.TclError: pytest.skip('Tk display unavailable')
+    root.withdraw()
+    try:
+        service,state=batch_setup
+        rows=service.fetch(date(2026,11,24),date(2026,11,24))
+        save_matches(service,rows[0])
+        app=gui.App(root,settings_path=tmp_path/'desktop-settings.json')
+        app.service,app.rows=service,rows
+        app.fetched_dates=(date(2026,11,24),date(2026,11,24))
+        calls=[]
+        monkeypatch.setattr(reconnect_module,'reconnect',lambda path,**kwargs: {'origin':'https://synthetic.invalid','distributors':['Synthetic Distributor']})
+        monkeypatch.setattr(app,'work',lambda action,done,**kwargs:calls.append((action,done,kwargs)))
+        app.reconnect_salesflo()
+        assert not app.rows and not service.rows and app.fetched_dates is None
+        assert calls[0][2]=={'reconnecting':True}
+        assert str(app.import_button['state'])=='disabled'
+        calls[0][1](calls[0][0]())
+        assert 'connected' in app.salesflo_label.get()
+        assert not state['writes']
+        assert set(json.loads(app.settings_path.read_text()))=={'company_file','config_file'}
+    finally: root.destroy()

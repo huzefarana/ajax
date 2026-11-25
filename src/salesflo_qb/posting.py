@@ -1,0 +1,206 @@
+"""Single-invoice Desktop posting with a durable attempt log and no blind retries."""
+from __future__ import annotations
+
+import base64
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import json
+import ntpath
+import os
+import re
+from pathlib import Path
+import subprocess
+import xml.etree.ElementTree as ET
+
+from .domain import DataError, Invoice, decimal_value
+from .quickbooks.inspect import query_xml
+from .quickbooks.transactions import invoice_add_xml, parse_invoice
+from .salesflo.commercial import advance_tax_info, report_decimal
+
+
+def company_key(path):
+    return 'QB:' + ntpath.normcase(ntpath.normpath(path))
+
+
+def matching_lines(preview, transaction):
+    def signature(line, target=False):
+        item = line.get('item_id') if target else line['quickbooks_item']['ListID']
+        amount = line.get('amount')
+        if not item or amount is None:
+            raise DataError('Incomplete transaction line')
+        return item, decimal_value(amount)
+    try:
+        if Counter(signature(line) for line in preview['lines']) != Counter(signature(line, True) for line in transaction['lines']):
+            return False
+        for line in preview['lines']:
+            if line['kind'] != 'product':
+                continue
+            matches = [r for r in transaction['lines'] if r['item_id'] == line['quickbooks_item']['ListID']]
+            if len(matches) != 1 or not matches[0]['quantity'] or not matches[0]['rate']:
+                return False
+            if (decimal_value(matches[0]['quantity']) != decimal_value(line['quantity']) or
+                    decimal_value(matches[0]['rate']) != decimal_value(line['rate'])):
+                return False
+        return (transaction['customer_id'] == preview['customer']['quickbooks_customer']['ListID']
+                and decimal_value(transaction['total']) == decimal_value(preview['calculated_total'])
+                and decimal_value(transaction['tax_total']) == 0)
+    except (DataError, KeyError, TypeError):
+        return False
+
+
+def candidates(preview, invoices):
+    marker = 'Salesflo:' + preview['source_key']
+    customer = preview['customer']['quickbooks_customer']['ListID']
+    expected = decimal_value(preview['calculated_total'])
+    def belongs_to_another_source(record):
+        match = re.match(r'^Salesflo:([0-9a-f]{64})(?:\||$)', record['memo'])
+        return match is not None and match[1] != preview['source_key']
+    return [r for r in invoices if marker in r['memo']
+            or r.get('source_reference') == preview['invoice_number']
+            or r['ref_number'] == preview['invoice_number']
+            or (not belongs_to_another_source(r) and r['customer_id'] == customer
+                and abs(decimal_value(r['total']) - expected) <= Decimal('0.01'))]
+
+
+def prepare_post(preview, expected_total):
+    expected = decimal_value(expected_total)
+    if expected != decimal_value(preview['calculated_total']) or expected != expected.quantize(Decimal('0.01')):
+        raise DataError('Preview total differs from the explicitly approved --expected-total')
+    invoice = Invoice.from_dict(preview['source_invoice'])
+    if invoice.source.status.casefold() != 'open':
+        raise DataError('This first posting implementation only supports Open invoices')
+    if any(r['kind'] == 'product' and r['quickbooks_item']['type'] != 'Service' for r in preview['lines']):
+        raise DataError('This first posting test only supports the verified Service item setup')
+    preferences = preview.get('quickbooks_preferences')
+    if not preferences or 'SalesTaxPreferences' in preferences:
+        raise DataError('This first posting test requires verified sales-tax-disabled QuickBooks preferences')
+    critical = {'discount_arithmetic_difference', 'unsupported_sales_tax', 'advance_tax_rate_difference'}
+    if any(issue['code'] in critical for issue in preview['issues']):
+        raise DataError('Preview contains an unsupported accounting discrepancy')
+    if (invoice.details is None or invoice.details.footer_total_raw is None
+            or abs(decimal_value(invoice.details.footer_total_raw) - expected) > Decimal('0.01')):
+        raise DataError('Detail-view total is missing or differs from the approved total by more than one paisa')
+    commercial = preview['commercial_report']
+    totals = commercial['totals']
+    # Only the observed one-paisa display differences are accepted; never hide
+    # a larger mismatch behind the prototype's rounding policy.
+    tax_column = advance_tax_info(commercial)['column']
+    for key in ('gross amount', 'total discount', 'gross amount after discount', 'invoice amount', tax_column, 'net amount'):
+        line_sum = sum((report_decimal(r[key]) for r in commercial['lines']), Decimal('0'))
+        if abs(line_sum - report_decimal(totals[key])) > Decimal('0.01'):
+            raise DataError('Report line/footer discrepancy exceeds one paisa')
+    promo_sum = sum((report_decimal(r['amount_raw']) for r in commercial['promotions']), Decimal('0'))
+    if abs(promo_sum - report_decimal(totals['total discount'])) > Decimal('0.01'):
+        raise DataError('Promotion discrepancy exceeds one paisa')
+    if (abs(report_decimal(totals['net amount']) - expected) > Decimal('0.01')
+            or abs(invoice.source.amount - expected) > Decimal('0.01')):
+        raise DataError('Source total discrepancy exceeds one paisa')
+    posting_date = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
+    xml, memo = invoice_add_xml(preview, posting_date)
+    return {'company_file': preview['company_file'], 'customer_id': preview['customer']['quickbooks_customer']['ListID'],
+            'invoice_number': preview['invoice_number'], 'expected_total': str(expected), 'memo': memo,
+            'posting_date': posting_date, 'invoice_query': query_xml('Invoice'), 'invoice_add': xml}
+
+
+def desktop_write_once(packet):
+    if os.name != 'nt':
+        raise DataError('QuickBooks posting requires Windows')
+    windows = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    shell = windows / 'SysWOW64/WindowsPowerShell/v1.0/powershell.exe'
+    if not shell.is_file():
+        shell = windows / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    script = Path(__file__).with_name('quickbooks') / 'post.ps1'
+    try:
+        command = base64.b64encode(script.read_text(encoding='utf-8').encode('utf-16-le')).decode('ascii')
+        result = subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-EncodedCommand', command],
+                                input=json.dumps(packet, ensure_ascii=True), capture_output=True,
+                                encoding='utf-8', timeout=180, check=False)
+    except subprocess.TimeoutExpired as error:
+        captured = error.stdout or b''
+        if isinstance(captured, str): captured = captured.encode('utf-8')
+        started = b'"event":"invoice_add_start"' in captured
+        return {'result': 'error', 'write_started': started,
+                'stage': 'timeout; reconcile before retry' if started else 'authorization/read preflight timeout before InvoiceAdd'}
+    except OSError:
+        return {'result': 'error', 'write_started': False, 'stage': 'PowerShell startup'}
+    try:
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        if result.returncode or not isinstance(payload, dict):
+            raise ValueError()
+        return payload
+    except (ValueError, IndexError):
+        started = '"event":"invoice_add_start"' in result.stdout
+        return {'result': 'error', 'write_started': started, 'stage': 'invalid bridge output'}
+
+
+def post_once(preview, packet, store, *, writer=desktop_write_once):
+    invoice = Invoice.from_dict(preview['source_invoice'])
+    company = company_key(preview['company_file'])
+    store.save(invoice)
+    state = store.state(company, invoice.source.key)
+    matches = candidates(preview, preview['existing_invoices'])
+    marker = 'Salesflo:' + preview['source_key']
+    if state and state['state'] in ('source_changed', 'needs_review'):
+        raise DataError('Previously imported or uncertain source requires review')
+    if state and state['state'] == 'imported':
+        verified = [r for r in matches if r['txn_id'] == state['txn_id'] and matching_lines(preview, r)]
+        if len(verified) != 1:
+            raise DataError('Saved imported transaction is missing or changed; no new invoice will be created')
+        return {'result': 'already_imported', 'txn_id': state['txn_id'], 'ref_number': verified[0]['ref_number']}
+    if state and state['state'] == 'posting':
+        store.transition(company, invoice, 'outcome_unknown')
+        state = store.state(company, invoice.source.key)
+    recovered = [r for r in matches if marker in r['memo'] and matching_lines(preview, r)]
+    if len(matches) == 1 and len(recovered) == 1:
+        if not state or state['state'] not in ('posting', 'outcome_unknown'):
+            store.transition(company, invoice, 'ready')
+            store.transition(company, invoice, 'posting')
+        transaction = recovered[0]
+        store.transition(company, invoice, 'imported', txn_id=transaction['txn_id'], edit_sequence=transaction['edit_sequence'])
+        return {'result': 'reconciled_existing', 'txn_id': transaction['txn_id'], 'ref_number': transaction['ref_number']}
+    if matches:
+        raise DataError('An existing or potentially duplicate invoice was found; no invoice created')
+    if state and state['state'] == 'outcome_unknown':
+        raise DataError('Prior write outcome is unknown with no confirmed match; manual review required before retry')
+    store.transition(company, invoice, 'ready')
+    # Persist all IDs, amounts, source and request bytes before any possible write.
+    store.transition(company, invoice, 'posting', mapping_versions={'posting_packet': packet, 'preview': preview})
+    try:
+        response = writer(packet)
+    except Exception:
+        store.transition(company, invoice, 'outcome_unknown')
+        raise DataError('Posting transport failed; outcome unknown. Reconcile before retry') from None
+    if response.get('result') == 'duplicate':
+        store.transition(company, invoice, 'failed')
+        raise DataError('Final in-session duplicate check found an existing invoice; nothing added')
+    if response.get('result') == 'error':
+        target = 'outcome_unknown' if response.get('write_started', True) else 'failed'
+        store.transition(company, invoice, target)
+        raise DataError('QuickBooks posting stopped at ' + str(response.get('stage', 'unknown')) +
+                        ' (HRESULT ' + str(response.get('hresult', 'unknown')) + '); state=' + target)
+    try:
+        root = ET.fromstring(response['response'])
+        result = root.find('./QBXMLMsgsRs/InvoiceAddRs')
+        if result is None:
+            raise ValueError()
+        record = result.find('InvoiceRet')
+        if result.get('statusCode') != '0' and record is None:
+            store.transition(company, invoice, 'failed')
+            raise DataError('QuickBooks rejected InvoiceAdd with status ' + str(result.get('statusCode')))
+        if record is None:
+            raise ValueError()
+        transaction = parse_invoice(record)
+    except (ET.ParseError, KeyError, ValueError) as error:
+        if isinstance(error, DataError) and store.state(company, invoice.source.key)['state'] == 'failed':
+            raise
+        store.transition(company, invoice, 'outcome_unknown')
+        raise DataError('InvoiceAdd response could not be confirmed; outcome unknown. Do not retry blindly') from None
+    verified = (result.get('statusCode') == '0' and matching_lines(preview, transaction)
+                and transaction['memo'] == packet['memo'] and transaction['source_reference'] == packet['invoice_number']
+                and transaction['txn_date'] == packet['posting_date'])
+    store.transition(company, invoice, 'imported', txn_id=transaction['txn_id'], edit_sequence=transaction['edit_sequence'],
+                     mapping_versions={'posting_packet': packet, 'preview': preview, 'verified': verified})
+    return {'result': 'imported' if verified else 'imported_needs_review', 'txn_id': transaction['txn_id'],
+            'ref_number': transaction['ref_number'], 'posting_date': transaction['txn_date'],
+            'total': transaction['total'], 'expected_total': preview['calculated_total'], 'verified': verified}

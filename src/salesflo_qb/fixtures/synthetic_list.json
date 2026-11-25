@@ -1,0 +1,16 @@
+{
+  "_fixture_notice": "SYNTHETIC reconstruction for offline tests. Not a Salesflo capture or real invoice.",
+  "page": "1",
+  "total": 1,
+  "records": 1,
+  "rows": [
+    {
+      "id": "9000001",
+      "cell": [
+        "9000001", "Synthetic Distributor [ DEMO ]", "DEMO-INV-001", "DEMO-LOAD-1",
+        "Synthetic Route", "Synthetic Medical Store", "DEMO-STORE-1", "Synthetic Booker",
+        "11 Nov 2026", "13 Nov 2026 08:32:36 PM", "2792.5922695883", "Open", null, ""
+      ]
+    }
+  ]
+}

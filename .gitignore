@@ -1,0 +1,18 @@
+.venv/
+.runtime/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+data/
+reports/
+config.local.json
+*.salesflo-session
+.salesflo-session-*
+*.sqlite3*
+*.lock
+# Real source captures contain business data. Only synthetic fixtures belong in Git.
+salesflo.html
+tests/fixtures/salesflo_invoice_details.html
+tests/fixtures/private/
