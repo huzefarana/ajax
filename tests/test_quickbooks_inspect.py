@@ -73,6 +73,21 @@ def test_multiple_pages_and_empty_query():
     assert report['missing_customers'] == ['Absent']
 
 
+def test_inventory_part_inspection_keeps_type_id_and_parent_subitem_name():
+    data = payload()
+    data['responses']['Item'] = [response('Item',
+        '<ItemInventoryRet><ListID>INVENTORY-309</ListID><FullName>GLOW Mi:309 FW Mens Power 75ml</FullName>'
+        '<IsActive>true</IsActive><SalesPrice>245.90</SalesPrice><QuantityOnHand>12</QuantityOnHand>'
+        '<IncomeAccountRef><ListID>INCOME</ListID></IncomeAccountRef>'
+        '<COGSAccountRef><ListID>COGS</ListID></COGSAccountRef>'
+        '<AssetAccountRef><ListID>ASSET</ListID></AssetAccountRef></ItemInventoryRet>')]
+    item = parse_inspection(data)['items'][0]
+    assert item['type'] == 'Inventory' and item['ListID'] == 'INVENTORY-309'
+    assert item['FullName'] == 'GLOW Mi:309 FW Mens Power 75ml'
+    assert item['QuantityOnHand'] == '12' and item['IsActive'] == 'true'
+    assert item['COGSAccountRef']['ListID'] == 'COGS'
+
+
 def test_cli_does_not_open_database_and_reports_missing_names(tmp_path, monkeypatch, capsys):
     from salesflo_qb.quickbooks import inspect
     monkeypatch.setattr(inspect, 'inspect_quickbooks',

@@ -28,7 +28,7 @@ def legacy(tmp_path, invoice):
     with Store(data/'review.sqlite3') as store:
         store.save(invoice)
         with store.db:
-            store.db.execute('INSERT INTO mappings VALUES (?,?,?,?,?,?,?,?,?)',
+            store.db.execute('INSERT INTO mappings (company,origin,distributor,kind,source_code,list_id,unit_conversion,version,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
                              ('QB:test',invoice.source.origin,invoice.source.distributor,'customer',invoice.source.customer_code,
                               'FAKE-CUSTOMER-ID','',1,'2026-11-25'))
     with Store(data/'posting.sqlite3') as store:

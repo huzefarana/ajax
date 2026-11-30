@@ -32,7 +32,7 @@ class Page:
     invoices: list[SourceInvoice]
 
 
-def parse_list(text: str, origin: str) -> Page:
+def parse_list(text: str, origin: str, *, allow_empty_filtered_page=False) -> Page:
     check_login(text)
     try:
         value = json.loads(text)
@@ -49,7 +49,8 @@ def parse_list(text: str, origin: str) -> Page:
     rows = value.get("rows")
     if not isinstance(rows, list) or page < 1 or (total and page > total):
         raise DataError("Invalid invoice list pagination/rows")
-    if (records == 0 and rows) or (total == 0 and (rows or records)) or (records > 0 and not rows):
+    if ((records == 0 and rows) or (total == 0 and (rows or records))
+            or (records > 0 and not rows and not allow_empty_filtered_page)):
         raise DataError("Inconsistent invoice list counts")
     invoices = []
     for row in rows:
@@ -58,8 +59,10 @@ def parse_list(text: str, origin: str) -> Page:
         cells, source_id = row.get("cell"), row.get("id")
         if not isinstance(source_id, str) or not re.fullmatch(r"\d+", source_id):
             raise DataError("Missing/invalid invoice ID")
-        if not isinstance(cells, list) or len(cells) < 14:
-            raise DataError(f"Invoice {source_id}: expected at least 14 cells")
+        # Columns 0-11 contain the required invoice fields through status.
+        # Businesses may omit or add trailing reason/action columns.
+        if not isinstance(cells, list) or len(cells) < 12:
+            raise DataError(f"Invoice {source_id}: expected at least 12 required cells through Invoice Status")
         if any(not isinstance(cells[i], str) for i in range(12)) or cells[0] != source_id:
             raise DataError(f"Invoice {source_id}: malformed required cells or ID mismatch")
         if any(not normalize(cells[i]) for i in (1, 2, 5, 6)):

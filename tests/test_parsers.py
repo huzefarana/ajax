@@ -83,11 +83,40 @@ def test_malformed_list(raw):
         parse_list(raw, "https://synthetic.invalid")
 
 
-def test_malformed_row_not_silently_dropped(list_text):
+@pytest.mark.parametrize('column_count', [12, 13, 14, 16])
+def test_business_trailing_columns_do_not_change_required_invoice_fields(list_text, column_count):
     value = json.loads(list_text)
-    value["rows"][0]["cell"].pop()
-    with pytest.raises(DataError):
+    expected = parse_list(list_text, 'https://synthetic.invalid').invoices[0]
+    cells = value['rows'][0]['cell'][:12] + ['optional'] * (column_count - 12)
+    value['rows'][0]['cell'] = cells
+    actual = parse_list(json.dumps(value), 'https://synthetic.invalid').invoices[0]
+    assert actual.raw_cells == cells
+    assert actual.key == expected.key
+    assert actual.customer_code == expected.customer_code
+    assert actual.customer_name == expected.customer_name
+    assert actual.invoice_number == expected.invoice_number
+    assert actual.business_date == expected.business_date
+    assert actual.created_at == expected.created_at
+    assert actual.amount == expected.amount
+    assert actual.status == expected.status
+    assert actual.issues == expected.issues
+
+
+@pytest.mark.parametrize('column_count', range(12))
+def test_malformed_row_not_silently_dropped(list_text, column_count):
+    value = json.loads(list_text)
+    value["rows"][0]["cell"] = value["rows"][0]["cell"][:column_count]
+    with pytest.raises(DataError, match='12 required cells'):
         parse_list(json.dumps(value), "https://synthetic.invalid")
+
+
+@pytest.mark.parametrize('index,invalid', [(0, '999'), (1, ''), (5, ''), (6, ''), (10, 'invalid'), (11, None)])
+def test_shorter_business_layout_still_validates_required_fields(list_text, index, invalid):
+    value = json.loads(list_text)
+    value['rows'][0]['cell'] = value['rows'][0]['cell'][:13]
+    value['rows'][0]['cell'][index] = invalid
+    with pytest.raises(DataError):
+        parse_list(json.dumps(value), 'https://synthetic.invalid')
 
 
 @pytest.mark.parametrize("parse", [parse_details, lambda text: parse_list(text, "https://synthetic.invalid")])

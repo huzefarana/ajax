@@ -6,13 +6,11 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-import requests
 
 from salesflo_qb.config import Config
 from salesflo_qb.domain import DataError
 from salesflo_qb.salesflo.client import Client
-from salesflo_qb.salesflo.parsers import SessionExpired
-from salesflo_qb.salesflo.reconnect import reconnect, signed_in_location, verify_cookies
+from salesflo_qb.salesflo.reconnect import reconnect, signed_in_location
 from salesflo_qb.salesflo import session_store
 
 ORIGIN='https://synthetic.invalid'
@@ -109,66 +107,53 @@ def fake_browser(*, stop=None, closed=False, url=None):
     return Manager,state
 
 
-def test_browser_signin_verifies_before_saving_and_does_not_handle_password(config_file,tmp_path):
+def test_browser_signin_saves_without_requesting_invoice_access(config_file,tmp_path,monkeypatch):
     factory,state=fake_browser()
     events=[]
-    def verify(config,cookies):
-        events.append('verified')
-        assert cookies==[cookie()]
-        return {'cookies':cookies,'distributors':['Synthetic Distributor']}
+    def no_invoice_access(*args,**kwargs):
+        pytest.fail('Sign-in must not request invoice access')
+    monkeypatch.setattr(Client,'list',no_invoice_access)
     def save(path,origin,cookies):
-        assert events==['verified']
+        assert events==[]
         events.append('saved')
         assert path==config_file and origin==ORIGIN and cookies==[cookie()]
-    result=reconnect(config_file,playwright_factory=factory,verifier=verify,saver=save,profile_root=tmp_path/'profiles')
-    assert result=={'origin':ORIGIN,'distributors':['Synthetic Distributor']}
-    assert events==['verified','saved'] and state['closed']
+    result=reconnect(config_file,playwright_factory=factory,saver=save,profile_root=tmp_path/'profiles')
+    assert result=={'origin':ORIGIN,'distributors':[]}
+    assert events==['saved'] and state['closed']
     assert state['launch']['headless'] is False and state['launch']['channel']=='chrome'
     assert Path(state['launch']['profile']).parent==tmp_path/'profiles'
     assert state['cookies_urls']==[ORIGIN+'/OB/grid/',ORIGIN+'/OB/invoice_reports/']
     assert state['navigated']==ORIGIN+'/OB/login/'
 
 
-@pytest.mark.parametrize('case',['cancel','close','timeout','verification'])
+@pytest.mark.parametrize('case',['cancel','close','timeout'])
 def test_incomplete_signin_never_overwrites_the_saved_session(config_file,tmp_path,case):
     stop=Event()
     if case=='cancel': stop.set()
     factory,state=fake_browser(closed=case=='close')
-    def verify(config,cookies): raise DataError('Verification did not confirm invoice access')
     saved=[]
     with pytest.raises(DataError):
-        reconnect(config_file,stop=stop,playwright_factory=factory,verifier=verify,
+        reconnect(config_file,stop=stop,playwright_factory=factory,
                   saver=lambda *args:saved.append(args),profile_root=tmp_path/'profiles',timeout=0 if case=='timeout' else 10)
     assert not saved and state['closed']
 
 
-def test_unauthorized_browser_session_waits_for_user_and_can_be_canceled(config_file,tmp_path):
+def test_browser_still_on_login_waits_for_user_and_can_be_canceled(config_file,tmp_path):
     stop=Event()
-    factory,state=fake_browser(stop=stop)
-    def unauthorized(config,cookies): raise SessionExpired('Not signed in yet')
+    factory,state=fake_browser(stop=stop,url=ORIGIN+'/OB/login/')
     with pytest.raises(DataError,match='canceled'):
-        reconnect(config_file,stop=stop,playwright_factory=factory,verifier=unauthorized,
-                  saver=lambda *a:pytest.fail('Saved unverified cookies'),profile_root=tmp_path/'profiles')
+        reconnect(config_file,stop=stop,playwright_factory=factory,
+                  saver=lambda *a:pytest.fail('Saved cookies before sign-in'),profile_root=tmp_path/'profiles')
     assert state['closed']
 
 
-def test_verification_uses_new_cookies_not_old_authentication(monkeypatch,list_text):
-    from salesflo_qb.salesflo import reconnect as module
-    recorded=[]
-    class Client:
-        def __init__(self,config):
-            recorded.append(config)
-            jar=requests.cookies.RequestsCookieJar()
-            jar.set('PHPSESSID','ROTATED_SECRET',domain='synthetic.invalid',path='/OB/',secure=True)
-            self.session=SimpleNamespace(cookies=jar)
-        def list(self,page,rows): return list_text
-        def close(self): pass
-    monkeypatch.setattr(module,'Client',Client)
-    config=Config(ORIGIN,'POST','GET',{'legacy':'OLD_SECRET'},{'Cookie':'OLD_SECRET','Authorization':'OLD_SECRET'})
-    result=verify_cookies(config,[cookie()])
-    assert recorded[0].cookies=={} and recorded[0].headers=={}
-    assert result['cookies'][0]['value']=='ROTATED_SECRET'
-    assert config.cookies=={'legacy':'OLD_SECRET'}
+def test_session_save_failure_is_reported_and_browser_closed(config_file,tmp_path):
+    factory,state=fake_browser()
+    def fail_save(*args):
+        raise DataError('Could not save the new Salesflo session. The previous saved session was kept.')
+    with pytest.raises(DataError,match='Could not save'):
+        reconnect(config_file,playwright_factory=factory,saver=fail_save,profile_root=tmp_path/'profiles')
+    assert state['closed']
 
 
 @pytest.mark.parametrize('url,accepted',[(ORIGIN+'/OB/index.php',True), (ORIGIN+'/OB/login/',False),

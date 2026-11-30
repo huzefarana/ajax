@@ -18,6 +18,7 @@ from .sync import export_report, preview
 def parser():
     root = argparse.ArgumentParser(description="Salesflo invoice review and guarded QuickBooks imports")
     root.add_argument("--db", type=Path, default=None, help="Explicit review database; otherwise the per-user AppData database")
+    root.add_argument('--business-id', default='legacy', help='Saved business identity; defaults to the existing legacy business')
     commands = root.add_subparsers(dest="command", required=True)
     demo = commands.add_parser("demo", help="Load clearly synthetic offline fixtures")
     demo.add_argument("--fixtures", type=Path, default=Path(__file__).resolve().parent / "fixtures")
@@ -56,7 +57,7 @@ def parser():
     live.add_argument("--customer", required=True, help="Explicit exact QuickBooks customer full name")
     live.add_argument("--item", action="append", required=True, help="SKU=Exact QuickBooks FullName; repeat for each SKU")
     live.add_argument("--discount-item", required=True)
-    live.add_argument("--advance-tax-item", required=True)
+    live.add_argument("--advance-tax-item", help="Required when the source invoice includes advance tax")
     live.add_argument("--max-pages", type=int, default=10)
     live.add_argument("--rows", type=int, default=100)
     post = commands.add_parser("post-invoice", parents=[live], add_help=False,
@@ -106,6 +107,17 @@ def main(argv=None):
             from .gui import main as open_gui
             open_gui()
             return 0
+        if args.business_id != 'legacy':
+            from .migration import initialize_data
+            from .businesses import Businesses
+            from .posting import company_key
+            initialize_data()
+            business = Businesses().get(args.business_id)
+            if hasattr(args, 'config') and Config.read(args.config, use_saved_session=False).origin != business['origin']:
+                raise DataError('The Salesflo configuration differs from the selected business subdomain.')
+            if hasattr(args, 'company_file') and (not business['company_file'] or
+                    company_key(args.company_file) != company_key(business['company_file'])):
+                raise DataError('The QuickBooks company differs from the selected business.')
         if args.command in ("invoice-preview", "post-invoice"):
             import ntpath
             from .invoice_preview import live_preview, parse_item_names
@@ -145,7 +157,7 @@ def main(argv=None):
                 from .paths import posting_db
                 initialize_data()
                 ledger = posting_db()
-                with Store(ledger) as store:
+                with Store(ledger, business_id=args.business_id) as store:
                     result = post_once(report, packet, store)
                 print(json.dumps(result, indent=2))
                 return 0 if result['result'] != 'imported_needs_review' else 2
@@ -165,9 +177,9 @@ def main(argv=None):
             from .migration import initialize_data
             from .paths import data_dir
             initialize_data()
-            args.db = data_dir() / 'salesflo.sqlite3'
+            args.db = data_dir() / ('review.sqlite3' if args.business_id != 'legacy' else 'salesflo.sqlite3')
         config = Config.read(args.config) if args.command == "fetch" else None
-        with Store(args.db) as store:
+        with Store(args.db, business_id=args.business_id) as store:
             if args.command == "demo":
                 count = load_local(store, args.fixtures / "synthetic_list.json", args.fixtures, "https://synthetic.invalid")
                 print(f"Loaded {count} SYNTHETIC invoices. NOT IMPORTED. No network or QuickBooks access.")
@@ -193,7 +205,7 @@ def main(argv=None):
                 operation = import_mappings if args.action == "import" else export_mappings
                 print(f"{operation(store, args.company, args.file)} mappings {args.action}ed. No QuickBooks changes.")
             elif args.command == "runs":
-                print(json.dumps([dict(r) for r in store.db.execute("SELECT * FROM sync_runs ORDER BY id DESC")], indent=2))
+                print(json.dumps([dict(r) for r in store.db.execute("SELECT * FROM sync_runs WHERE business_id=? ORDER BY id DESC", (store.business_id,))], indent=2))
         return 0
     except (DataError, OSError, sqlite3.Error):
         # Never print a requests exception, response body or config contents.

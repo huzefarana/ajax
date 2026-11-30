@@ -7,11 +7,15 @@ from dataclasses import asdict, dataclass
 import requests
 
 from ..config import Config
-from ..domain import DataError, Invoice, canonical_json, digest
+from ..domain import DataError, Invoice, canonical_json, check_fetch_cancelled, digest
 from .parsers import SessionExpired, check_login, parse_details, parse_list
 
 
 class Client:
+    # Salesflo applies search to each page's rows while retaining unfiltered
+    # pagination totals. Consumers must sweep all pages, including empty ones.
+    filtered_status = 'Serviced'
+
     def __init__(self, config: Config, *, session=None, pause=time.sleep):
         self.config = config
         self.session = session or requests.Session()
@@ -25,6 +29,14 @@ class Client:
         self.session.headers.update(config.headers)
         self.pause = pause
         self.last_request = None
+        self.stop = None
+
+    def _pause(self, seconds):
+        if self.stop is None:
+            self.pause(seconds)
+        else:
+            self.stop.wait(seconds)
+            check_fetch_cancelled(self.stop)
 
     def close(self):
         self.session.close()
@@ -35,8 +47,9 @@ class Client:
         if path not in ("/OB/grid/", "/OB/invoice_reports/"):
             raise DataError("Unsupported Salesflo read endpoint")
         for attempt in range(3):
+            check_fetch_cancelled(self.stop)
             if self.last_request is not None:
-                self.pause(max(0.0, 0.3 - (time.monotonic() - self.last_request)))
+                self._pause(max(0.0, 0.3 - (time.monotonic() - self.last_request)))
             self.last_request = time.monotonic()
             response = None
             try:
@@ -46,11 +59,12 @@ class Client:
                 response = self.session.request(method, self.config.origin + path, params=query,
                                                 data=form if method == "POST" else None,
                                                 timeout=self.config.timeout, verify=True, allow_redirects=False)
+                check_fetch_cancelled(self.stop)
                 if 300 <= response.status_code < 400 or response.status_code in (401, 403):
                     raise SessionExpired("Salesflo authentication redirect/denial; renew session locally")
                 if response.status_code in (429, 500, 502, 503, 504):
                     if attempt < 2:
-                        self.pause(2 ** attempt)
+                        self._pause(2 ** attempt)
                         continue
                     raise DataError("Salesflo transient failures exhausted bounded retries")
                 if response.status_code != 200:
@@ -61,9 +75,10 @@ class Client:
             except requests.exceptions.SSLError:
                 raise DataError("Salesflo TLS verification failed") from None
             except (requests.Timeout, requests.ConnectionError):
+                check_fetch_cancelled(self.stop)
                 if attempt == 2:
                     raise DataError("Salesflo request failed after bounded retries; session values redacted") from None
-                self.pause(2 ** attempt)
+                self._pause(2 ** attempt)
             except requests.RequestException:
                 raise DataError("Salesflo request failed; session values redacted") from None
             finally:
@@ -74,7 +89,9 @@ class Client:
     def list(self, page: int, rows: int):
         return self._request(self.config.list_method,
                              {"type": "Data", "m": "Distributor_Invoices", "conditions": ""},
-                             {"_search": "false", "nd": str(int(time.time() * 1000)), "rows": str(rows),
+                             {"_search": "true", "searchField": "InvoiceStatus", "searchOper": "eq",
+                              "searchString": "Serviced", "filters": "",
+                              "nd": str(int(time.time() * 1000)), "rows": str(rows),
                               "page": str(page), "sidx": "InvoiceId", "sord": "desc"})
 
     def details(self, source_id: str):
@@ -101,11 +118,12 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
     found = {}
     fingerprints = set()
     expected_records = 0
+    status_filtered = getattr(client, 'filtered_status', None) == 'Serviced'
     with store.run() as run_id:
         def fetch_page(number):
             nonlocal expected_records
             raw = client.list(number, rows)
-            page = parse_list(raw, client.config.origin)
+            page = parse_list(raw, client.config.origin, allow_empty_filtered_page=status_filtered)
             if page.number != number:
                 raise DataError("Pagination repeated or returned the wrong page")
             if page.total > max_pages:
@@ -116,7 +134,8 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             for source in page.invoices:
                 if source.key not in found and len(found) >= max_invoices:
                     raise DataError("Invoice collection limit reached; run incomplete")
-                store.discover(source, raw)
+                if source.status.casefold() == 'serviced':
+                    store.discover(source, raw)
                 found[source.key] = source
             expected_records = max(expected_records, page.records)
             if over_limit:
@@ -157,10 +176,12 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
                 if fp and fp in sweep_fingerprints:
                     raise DataError("Repeated page contents during reconciliation; run incomplete")
                 sweep_fingerprints.add(fp)
-        if not stable or len(found) < expected_records:
+        if not stable or (not status_filtered and len(found) < expected_records):
             raise DataError("List did not stabilize or record count is incomplete; rerun collection")
         failures = 0
         for source in found.values():
+            if source.status.casefold() != 'serviced':
+                continue
             try:
                 raw = client.details(source.source_id)
                 # Preserve the response even if parsing fails; old detail must not
@@ -181,4 +202,4 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             with store.db:
                 store.db.execute("UPDATE sync_runs SET detail=? WHERE id=?", (f"{failures} invoices missing parsed details", run_id))
             raise DataError(f"Collection incomplete: {failures} invoice detail requests/parses failed; successful invoices retained")
-    return CollectionResult(len(found), 0, True)
+    return CollectionResult(sum(s.status.casefold() == 'serviced' for s in found.values()), 0, True)

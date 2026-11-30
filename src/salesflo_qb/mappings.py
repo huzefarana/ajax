@@ -2,7 +2,6 @@ import csv
 from pathlib import Path
 
 from .domain import DataError, decimal_value, normalize
-from .storage import now
 
 
 FIELDS = ["company", "origin", "distributor", "kind", "source_code", "list_id", "unit_conversion"]
@@ -24,7 +23,7 @@ def csv_restore(value: str) -> str:
 def export_mappings(store, company: str, path: Path):
     store.check_output_path(path)
     rows = {}
-    for row in store.db.execute("SELECT * FROM mappings WHERE company=?", (company,)):
+    for row in store.db.execute("SELECT * FROM mappings WHERE company=? AND business_id=?", (company, store.business_id)):
         key = (row["origin"], row["distributor"], row["kind"], row["source_code"])
         rows[key] = {f: row[f] for f in FIELDS}
     for invoice in store.invoices():
@@ -70,10 +69,5 @@ def import_mappings(store, company: str, path: Path):
     # Validate every row before changing anything; import is all-or-nothing.
     with store.db:
         for row in parsed:
-            store.db.execute("""INSERT INTO mappings VALUES (?,?,?,?,?,?,?,1,?)
-                ON CONFLICT(company,origin,distributor,kind,source_code) DO UPDATE SET
-                  list_id=excluded.list_id,unit_conversion=excluded.unit_conversion,
-                  version=mappings.version+1,updated_at=excluded.updated_at
-                WHERE mappings.list_id<>excluded.list_id OR mappings.unit_conversion<>excluded.unit_conversion""",
-                tuple(row[f] for f in FIELDS) + (now(),))
+            store.save_mapping(*(row[f] for f in FIELDS))
     return len(parsed)

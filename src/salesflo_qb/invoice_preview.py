@@ -5,8 +5,9 @@ from decimal import Decimal
 import ntpath
 import re
 
-from .domain import DataError, Invoice, decimal_value, digest, normalize
-from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
+from .domain import DataError, Invoice, check_fetch_cancelled, decimal_value, digest, normalize
+from .salesflo.commercial import (COMPACT_TEMPLATE, advance_tax_info, parse_commercial,
+                                 printed_total_matches, printed_total_raw, report_decimal)
 from .salesflo.parsers import parse_details, parse_list
 
 
@@ -20,17 +21,22 @@ def parse_item_names(values):
     return result
 
 
-def list_sources(client, *, max_pages=10, rows=100):
+def list_sources(client, *, max_pages=10, rows=100, stop=None):
     if not 1 <= rows <= 1000 or not 1 <= max_pages <= 100:
         raise DataError("Specify an invoice number, 1-100 pages and 1-1000 rows per page")
+    check_fetch_cancelled(stop)
     first_raw = client.list(1, rows)
-    first = parse_list(first_raw, client.config.origin)
+    check_fetch_cancelled(stop)
+    status_filtered = getattr(client, 'filtered_status', None) == 'Serviced'
+    first = parse_list(first_raw, client.config.origin, allow_empty_filtered_page=status_filtered)
     if first.number != 1 or first.total > max_pages:
         raise DataError("Invoice list exceeds preview page limit or returned an unexpected page")
     found, seen, fingerprints, hashes = [], set(), set(), []
     for number in range(1, max(1, first.total) + 1):
+        check_fetch_cancelled(stop)
         raw = first_raw if number == 1 else client.list(number, rows)
-        page = first if number == 1 else parse_list(raw, client.config.origin)
+        check_fetch_cancelled(stop)
+        page = first if number == 1 else parse_list(raw, client.config.origin, allow_empty_filtered_page=status_filtered)
         if page.number != number or page.total != first.total or page.records != first.records:
             raise DataError("Invoice list changed during preview; retry")
         fingerprint = tuple(source.key for source in page.invoices)
@@ -43,9 +49,11 @@ def list_sources(client, *, max_pages=10, rows=100):
                 raise DataError("Repeated invoice in list; retry preview")
             seen.add(source.key)
             found.append(source)
-    if len(seen) != first.records:
+    if len(seen) > first.records or (not status_filtered and len(seen) != first.records):
         raise DataError("Invoice-list record count is incomplete; retry preview")
-    return found, hashes
+    # Check pagination against every returned row before filtering. Keep a local
+    # guard as well in case a server ignores its requested status constraint.
+    return [source for source in found if source.status.casefold() == 'serviced'], hashes
 
 
 def find_source(client, invoice_number, *, max_pages=10, rows=100):
@@ -70,11 +78,14 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
     if not qb.get("read_only") or ntpath.normcase(ntpath.normpath(qb["company_file"])) != ntpath.normcase(ntpath.normpath(company_file)):
         raise DataError("The open QuickBooks company file does not match --company-file")
     source, details = invoice.source, invoice.details
+    compact = commercial.get('template') == COMPACT_TEMPLATE
+    report_status = commercial['metadata'].get('invoice status')
     if details is None or source.issues or details.issues:
         raise DataError("Source invoice has missing or invalid details; review before preview")
     if (commercial["invoice_number"] != source.invoice_number
             or commercial["customer_code"] != source.customer_code
-            or commercial["metadata"]["invoice status"].casefold() != source.status.casefold()
+            or (report_status is None and not compact)
+            or (report_status is not None and report_status.casefold() != source.status.casefold())
             or normalize(commercial["customer_name"]).casefold() != normalize(source.customer_name).casefold()
             or details.metadata.get("_invoice_number") != source.invoice_number
             or normalize(details.metadata.get("_customer", "")).casefold() != normalize(source.customer_name).casefold()
@@ -82,10 +93,18 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
         raise DataError("List, detail and commercial invoice identities/totals do not agree")
     if set(item_names) != {line.sku for line in details.lines}:
         raise DataError("Supply exactly one explicit --item mapping for every source SKU")
+    rounding_verification = None
+    if compact:
+        from .salesflo.commercial_compact import verify_rounding
+        rounding_verification = verify_rounding(invoice, commercial)
     customer = _select(qb["customers"], customer_name)
     discount = _select(qb["items"], discount_name)
-    advance = _select(qb["items"], advance_tax_name)
-    if discount.get("type") != "Discount" or advance.get("type") != "OtherCharge":
+    advance_tax = advance_tax_info(commercial)
+    tax_column = advance_tax['column']
+    if tax_column is not None and not advance_tax_name:
+        raise DataError('Choose an advance-tax item when the source invoice includes advance tax')
+    advance = _select(qb["items"], advance_tax_name) if tax_column is not None else None
+    if discount.get("type") != "Discount" or (advance is not None and advance.get("type") != "OtherCharge"):
         raise DataError("Preview requires a Discount item and an OtherCharge advance-tax item")
     issues = []
 
@@ -93,8 +112,6 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
         issues.append({"code": code, "message": message})
 
     totals = commercial["totals"]
-    advance_tax = advance_tax_info(commercial)
-    tax_column = advance_tax['column']
     lines, used = [], set()
     if len(commercial["lines"]) != len(details.lines):
         raise DataError("Commercial and detail product counts differ")
@@ -111,6 +128,10 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
         report_line = candidates[0]
         rate = decimal_value(line.price_ex_tax_raw)
         gross = line.quantity * rate
+        if compact and (line.quantity != report_decimal(report_line['unit'])
+                        or decimal_value(line.price_tax_raw) != 0
+                        or decimal_value(line.price_with_tax_raw) != rate):
+            raise DataError('Compact report and detail quantities or tax amounts do not agree')
         if (line.quantity <= 0 or rate < 0 or gross != report_decimal(report_line["gross amount"])
                 or rate != report_decimal(report_line["tp per unit exc.tax"])
                 or abs(line.total - report_decimal(report_line["net amount"])) > Decimal("0.005")):
@@ -128,14 +149,17 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
             issue("qb_tax_code_review", f"Review QuickBooks tax code for {item['FullName']} before posting")
     gross = sum((decimal_value(r["amount"]) for r in lines), Decimal("0"))
     discount_amount = report_decimal(totals["total discount"])
-    tax_amount = report_decimal(totals[tax_column])
+    tax_amount = report_decimal(totals[tax_column]) if tax_column is not None else Decimal('0')
     if gross != report_decimal(totals["gross amount"]) or min(discount_amount, tax_amount) < 0:
         raise DataError("Commercial invoice gross or adjustment amounts are invalid")
-    lines.extend([{"kind": "discount", "quickbooks_item": discount, "amount": str(-discount_amount)},
-                  {"kind": "advance_tax", "quickbooks_item": advance, "amount": str(tax_amount),
-                   "category": advance_tax['category'], "rate_percent": advance_tax['rate_percent']}])
+    lines.append({"kind": "discount", "quickbooks_item": discount, "amount": str(-discount_amount)})
+    if tax_column is not None:
+        lines.append({"kind": "advance_tax", "quickbooks_item": advance, "amount": str(tax_amount),
+                      "category": advance_tax['category'], "rate_percent": advance_tax['rate_percent']})
     calculated = gross - discount_amount + tax_amount
     for key in ("gross amount", "total discount", "gross amount after discount", "invoice amount", tax_column, "net amount"):
+        if key is None:
+            continue
         line_sum = sum((report_decimal(r[key]) for r in commercial["lines"]), Decimal("0"))
         if line_sum != report_decimal(totals[key]):
             issue("report_line_sum_difference", f"{key}: product rows sum to {line_sum}; footer reports {totals[key]}")
@@ -150,10 +174,17 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
     for key in ("gst 18%", "further tax 4%"):
         if report_decimal(totals[key]) != 0:
             issue("unsupported_sales_tax", f"Additional {key} requires a separate posting design")
-    if calculated != report_decimal(totals["net amount"]):
-        issue("printed_total_difference", f"Preview {calculated} differs from printed total {totals['net amount']}; no balancing adjustment added")
+    printed_raw = printed_total_raw(commercial)
+    if compact and not printed_total_matches(commercial, calculated):
+        raise DataError('Compact invoice printed total does not match the calculated total under its rounding rule')
+    if calculated != report_decimal(printed_raw):
+        issue("printed_total_difference", f"Preview {calculated} differs from printed total {printed_raw}; no balancing adjustment added")
     if details.footer_total_raw is None or calculated != decimal_value(details.footer_total_raw):
         issue("detail_footer_difference", "Preview differs from detail-view footer")
+    if compact and rounding_verification:
+        issue('compact_rounding_verified', 'Compact rounding verified from precise detail lines. '
+              f"Rounded line nets sum to {rounding_verification['rounded_line_net_sum']}; "
+              f"QuickBooks uses gross less invoice discount: {calculated}.")
     if source.amount != calculated:
         issue("source_precision_difference", f"Unrounded Salesflo total {source.amount_raw} differs from preview {calculated}")
     issue("posting_date_review", "Choose the posting date explicitly; preserve the order, creation and report dates separately")
@@ -167,11 +198,12 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
                          "quickbooks_customer": customer},
             "dates": {"source_business_date": source.business_date, "source_created_at": source.created_at,
                       "report_date": commercial["metadata"]["date/day"],
-                      "report_order_date": commercial["metadata"]["order date"], "posting_date": None},
+                      "report_order_date": commercial["metadata"].get("order date"), "posting_date": None},
             "lines": lines, "calculated_total": str(calculated), "source_total_raw": source.amount_raw,
+            "rounding_verification": rounding_verification,
             "detail_footer_raw": details.footer_total_raw, "commercial_report": commercial,
             "advance_tax": {**advance_tax, 'amount': str(tax_amount), 'base_amount_raw': totals['invoice amount']},
-            "printed_total_difference": str(report_decimal(totals["net amount"]) - calculated),
+            "printed_total_difference": str(report_decimal(printed_raw) - calculated),
             "mapping_status": "Explicit names verified live; not saved or approved for posting", "issues": issues}
 
 
@@ -182,7 +214,12 @@ def live_preview(client, invoice_number, *, inspector, company_file, customer_na
     report_raw = client.invoice_report(source.source_id)
     invoice = Invoice(source, parse_details(detail_raw))
     commercial = parse_commercial(report_raw)
-    qb = inspector([customer_name], list(dict.fromkeys([*item_names.values(), discount_name, advance_tax_name])))
+    names = [*item_names.values(), discount_name]
+    if advance_tax_info(commercial)['column'] is not None:
+        if not advance_tax_name:
+            raise DataError('Choose an advance-tax item when the source invoice includes advance tax')
+        names.append(advance_tax_name)
+    qb = inspector([customer_name], list(dict.fromkeys(names)))
     report = build_preview(invoice, commercial, qb, company_file=company_file,
                            customer_name=customer_name, item_names=item_names,
                            discount_name=discount_name, advance_tax_name=advance_tax_name)

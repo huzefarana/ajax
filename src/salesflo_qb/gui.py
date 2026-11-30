@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal
 import json
+import sqlite3
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -12,8 +13,10 @@ from tkinter import filedialog, messagebox, ttk
 
 from .batch import BatchService, SELECTABLE, invoice_date, pakistan_today, parse_date
 from . import paths
-from .domain import DataError, decimal_value
-from .salesflo.commercial import advance_tax_info
+from .domain import DataError, FetchCancelled, decimal_value
+from .businesses import Businesses
+from .config import Config
+from .salesflo.commercial import advance_tax_info, printed_total_raw
 from .salesflo.parsers import SessionExpired
 
 class ConnectionBadge(tk.Frame):
@@ -62,19 +65,32 @@ class App:
         style.theme_use('clam')
         style.configure('.', font=('Segoe UI', 10), background='#f3f5f9')
         style.configure('TButton', padding=(12, 8))
+        style.configure('Compact.TButton', padding=(8, 4))
         style.configure('Accent.TButton', background='#175cd3', foreground='white')
         style.map('Accent.TButton', background=[('active', '#124aa8'), ('disabled', '#c7d1e2')])
         style.configure('Treeview', rowheight=34, background='white', fieldbackground='white', borderwidth=0)
         style.configure('Treeview.Heading', font=('Segoe UI', 10, 'bold'), padding=(8, 10))
         style.configure('Title.TLabel', font=('Segoe UI', 22, 'bold'), foreground='#162b49')
         settings = self.load_settings()
+        self.businesses = Businesses()
+        self.businesses.adopt_legacy(settings)
+        self.business_list = self.businesses.all()
+        self.business_id = settings.get('business_id', 'legacy')
+        business = next((b for b in self.business_list if b['business_id'] == self.business_id), None)
+        if business is None and self.business_list:
+            business = self.business_list[0]
+        self.business_id = business['business_id'] if business else None
+        if business: settings = {**settings, **business}
+        self.business_name = tk.StringVar(value=business['name'] if business else '')
+        self.business_origin = tk.StringVar(value=business['origin'] if business else 'Add a business to choose its Salesflo subdomain.')
         self.company_file = tk.StringVar(value=settings.get('company_file', ''))
         self.config_file = tk.StringVar(value=settings.get('config_file', str(paths.default_config())))
         today = pakistan_today().strftime('%d/%m/%Y')
         self.start_date, self.end_date = tk.StringVar(value=today), tk.StringVar(value=today)
         self.company_label = tk.StringVar(value='Connect to the QuickBooks company you want to import into.')
         self.salesflo_label = tk.StringVar(value='Salesflo session not checked. Use Connect / Reconnect Salesflo when sign-in is needed.')
-        self.status = tk.StringVar(value='1. Connect QuickBooks   2. Choose invoice dates   3. Fetch and review')
+        self.status = tk.StringVar(value='1. Connect QuickBooks   2. Choose invoice dates   3. Fetch and review'
+                                   if self.business_id else 'Add a business to choose its Salesflo subdomain and QuickBooks company.')
         self.summary = tk.StringVar(value='No invoices fetched')
         self.controls = []
         body = ttk.Frame(root, padding=24)
@@ -89,23 +105,31 @@ class App:
         self.quickbooks_badge = ConnectionBadge(heading, 'QuickBooks')
         self.quickbooks_badge.pack(side='right', padx=(0, 10))
         ttk.Label(body, text='Fetch from Salesflo. Review the selection. Import each bill once.').grid(row=1, column=0, sticky='w', pady=(3, 16))
-        setup = ttk.LabelFrame(body, text=' Company & connection ', padding=12)
+        setup = ttk.LabelFrame(body, text=' Company & connection ', padding=(10, 6))
         setup.grid(row=2, column=0, sticky='ew')
         setup.columnconfigure(1, weight=1)
-        ttk.Label(setup, text='QuickBooks file').grid(row=0, column=0, sticky='w', padx=(0, 12))
+        business_bar = ttk.Frame(setup)
+        business_bar.grid(row=0, column=0, columnspan=2, sticky='ew', pady=(0, 4))
+        ttk.Label(business_bar, text='Business').pack(side='left', padx=(0, 12))
+        self.business_combo = ttk.Combobox(business_bar, textvariable=self.business_name,
+                                         values=[b['name'] for b in self.business_list], state='readonly', width=30)
+        self.business_combo.pack(side='left')
+        self.business_combo.bind('<<ComboboxSelected>>', self.switch_business)
+        self.controls.append(self.business_combo)
+        self.button(business_bar, 'Add business', self.add_business, compact=True).pack(side='left', padx=10)
+        ttk.Label(business_bar, textvariable=self.business_origin, foreground='#59677a', wraplength=360).pack(side='left')
+        ttk.Label(setup, text='QuickBooks file').grid(row=1, column=0, sticky='w', padx=(0, 12))
         entry = ttk.Entry(setup, textvariable=self.company_file)
-        entry.grid(row=0, column=1, sticky='ew')
+        entry.grid(row=1, column=1, sticky='ew')
         self.controls.append(entry)
-        self.button(setup, 'Connect QuickBooks', self.connect).grid(row=0, column=2, padx=(10, 0))
-        ttk.Label(setup, text='Salesflo session file').grid(row=1, column=0, sticky='w', pady=(8, 0))
+        self.button(setup, 'Connect QuickBooks', self.connect, compact=True).grid(row=1, column=2, padx=(10, 0), sticky='ew')
+        ttk.Label(setup, text='Salesflo session file').grid(row=2, column=0, sticky='w', pady=(4, 0))
         entry = ttk.Entry(setup, textvariable=self.config_file)
-        entry.grid(row=1, column=1, sticky='ew', pady=(8, 0))
+        entry.grid(row=2, column=1, sticky='ew', pady=(4, 0))
         self.controls.append(entry)
-        self.button(setup, 'Browse…', self.browse_config).grid(row=1, column=2, padx=(10, 0), pady=(8, 0), sticky='ew')
-        ttk.Label(setup, textvariable=self.company_label, foreground='#175cd3').grid(row=2, column=0, columnspan=2, sticky='w', pady=(10, 0))
-        self.button(setup, 'Connect / Reconnect Salesflo', self.reconnect_salesflo).grid(row=2, column=2, padx=(10, 0), pady=(8, 0), sticky='ew')
-        ttk.Label(setup, textvariable=self.salesflo_label, foreground='#59677a', wraplength=1040).grid(row=3, column=0, columnspan=3, sticky='w', pady=(8, 0))
-        dates = ttk.Frame(body, padding=(0, 16))
+        self.button(setup, 'Browse…', self.browse_config, compact=True).grid(row=2, column=2, padx=(10, 0), pady=(4, 0), sticky='ew')
+        self.button(setup, 'Connect / Reconnect Salesflo', self.reconnect_salesflo, compact=True).grid(row=0, column=2, padx=(10, 0), pady=(0, 4), sticky='ew')
+        dates = ttk.Frame(body, padding=(0, 10))
         dates.grid(row=3, column=0, sticky='ew')
         ttk.Label(dates, text='Invoice Date', font=('Segoe UI', 11, 'bold')).pack(side='left', padx=(0, 14))
         for label, variable in [('From', self.start_date), ('To', self.end_date)]:
@@ -115,7 +139,8 @@ class App:
             self.controls.append(entry)
         self.button(dates, 'Today', lambda: self.choose_day(0)).pack(side='left', padx=(0, 6))
         self.button(dates, 'Yesterday', lambda: self.choose_day(1)).pack(side='left')
-        self.button(dates, 'Fetch invoices', self.fetch, accent=True).pack(side='right')
+        self.fetch_button = self.button(dates, 'Fetch invoices', self.fetch, accent=True)
+        self.fetch_button.pack(side='right')
         toolbar = ttk.Frame(body)
         toolbar.grid(row=4, column=0, sticky='ew', pady=(0, 8))
         self.button(toolbar, 'Select all ready', lambda: self.select_all(True)).pack(side='left')
@@ -165,28 +190,89 @@ class App:
         self.config_file.trace_add('write', lambda *args: self.connection_path_changed('salesflo'))
         root.after(100, self.poll)
 
-    def button(self, parent, text, callback, accent=False):
-        button = ttk.Button(parent, text=text, command=callback, style='Accent.TButton' if accent else 'TButton')
+    def button(self, parent, text, callback, accent=False, compact=False):
+        button = ttk.Button(parent, text=text, command=callback,
+                            style='Accent.TButton' if accent else 'Compact.TButton' if compact else 'TButton')
         self.controls.append(button)
         return button
 
     def load_settings(self):
         try:
             value = json.loads(self.settings_path.read_text(encoding='utf-8'))
-            return {k: v for k, v in value.items() if k in ('company_file', 'config_file') and isinstance(v, str)}
+            return {k: v for k, v in value.items() if k in ('company_file', 'config_file', 'business_id') and isinstance(v, str)}
         except (OSError, ValueError, AttributeError):
             return {}
 
     def save_settings(self):
+        if self.business_id:
+            self.businesses.save_connection(self.business_id, self.company_file.get(), self.config_file.get())
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.settings_path.with_suffix('.tmp')
-        temporary.write_text(json.dumps({'company_file': self.company_file.get(), 'config_file': self.config_file.get()}, indent=2), encoding='utf-8')
+        settings = {'company_file': self.company_file.get(), 'config_file': self.config_file.get()}
+        if self.business_id: settings['business_id'] = self.business_id
+        temporary.write_text(json.dumps(settings, indent=2), encoding='utf-8')
         temporary.replace(self.settings_path)
+
+    def switch_business(self, event=None, *, business_id=None):
+        if self.busy: return
+        self.business_list = self.businesses.all()
+        business = next((b for b in self.business_list if
+                         (b['business_id'] == business_id if business_id else b['name'] == self.business_name.get())), None)
+        if business is None: return
+        self.business_id = business['business_id']
+        self.business_name.set(business['name'])
+        self.business_origin.set(business['origin'])
+        self.business_combo.configure(values=[b['name'] for b in self.business_list])
+        self.service, self.rows, self.fetched_dates = None, [], None
+        self.company_file.set(business['company_file'])
+        self.config_file.set(business['config_file'])
+        self.quickbooks_badge.set_state('unknown')
+        self.salesflo_badge.set_state('unknown')
+        self.company_label.set('Connect to this business\'s QuickBooks company before fetching.')
+        self.salesflo_label.set('Salesflo session not checked for ' + business['name'])
+        self.status.set('Business selected: ' + business['name'] + '. Connect QuickBooks, then fetch customer invoices.')
+        self.save_settings()
+        self.render()
+
+    def add_business(self):
+        if self.busy: return
+        window = tk.Toplevel(self.root)
+        window.title('Add business')
+        window.transient(self.root)
+        window.grab_set()
+        frame = ttk.Frame(window, padding=20)
+        frame.pack(fill='both', expand=True)
+        name, subdomain, company = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        for index, (label, variable) in enumerate((('Business name', name), ('Salesflo subdomain', subdomain), ('QuickBooks file (optional)', company))):
+            ttk.Label(frame, text=label).grid(row=index, column=0, sticky='w', padx=(0, 12), pady=8)
+            ttk.Entry(frame, textvariable=variable, width=40).grid(row=index, column=1, sticky='ew', pady=8)
+        ttk.Label(frame, text='For santex.salesflo.com, enter santex. Each business imports customer-wise sales.').grid(row=3, column=0, columnspan=2, pady=10)
+        def save():
+            try:
+                business = self.businesses.create(name.get(), subdomain.get(), company.get())
+                self.switch_business(business_id=business['business_id'])
+            except (DataError, OSError) as error:
+                messagebox.showerror('Business could not be saved', str(error), parent=window)
+                return
+            window.destroy()
+        ttk.Button(frame, text='Save business', command=save, style='Accent.TButton').grid(row=4, column=1, sticky='e')
+
+    def check_business_config(self):
+        if not self.business_id:
+            raise DataError('Add or select a business first.')
+        business = self.businesses.get(self.business_id)
+        if Config.read(Path(self.config_file.get()), use_saved_session=False).origin != business['origin']:
+            raise DataError('The Salesflo session file must use ' + business['origin'])
 
     def browse_config(self):
         filename = filedialog.askopenfilename(parent=self.root, title='Select the saved Salesflo session file', filetypes=[('JSON configuration', '*.json')])
         if filename:
-            try: self.config_file.set(str(paths.import_config(filename)))
+            try:
+                if self.business_id:
+                    business = self.businesses.get(self.business_id)
+                    if Config.read(Path(filename), use_saved_session=False).origin != business['origin']:
+                        raise DataError('Choose a configuration for this business subdomain.')
+                self.config_file.set(str(paths.import_config(filename)))
             except (DataError, OSError, ValueError):
                 messagebox.showerror('Configuration could not be imported', 'The selected file could not be copied into the app data folder. Check the configuration and permissions.', parent=self.root)
 
@@ -200,6 +286,8 @@ class App:
         self.busy = True
         self.operation = 'reconnect' if reconnecting else 'import' if importing else 'read'
         for control in self.controls: control.configure(state='disabled')
+        if self.connection_task == 'fetch':
+            self.fetch_button.configure(text='Cancel fetch', state='normal')
         self.import_button.configure(state='disabled')
         self.stop_button.configure(text='Cancel Salesflo connection' if reconnecting else 'Stop after current invoice',
                                    state='normal' if importing or reconnecting else 'disabled')
@@ -208,6 +296,8 @@ class App:
         self.status.set('Working…')
         def worker():
             try: self.queue.put(('done', done, action()))
+            except FetchCancelled as error:
+                self.queue.put(('canceled', None, str(error)))
             except Exception as error:
                 message = str(error) if isinstance(error, DataError) else 'The operation stopped because of a local file or application error. Fetch again to reconcile before retrying.'
                 self.queue.put(('error', isinstance(error, SessionExpired), message))
@@ -218,6 +308,8 @@ class App:
             while True:
                 kind, callback, value = self.queue.get_nowait()
                 if kind == 'progress':
+                    if self.connection_task == 'fetch' and self.stop.is_set():
+                        continue
                     self.status.set(value)
                     if self.connection_task == 'fetch':
                         if value.startswith('Reading Salesflo invoice dates'):
@@ -232,9 +324,16 @@ class App:
                 self.connection_task = None
                 self.progress.stop()
                 for control in self.controls: control.configure(state='normal')
+                self.fetch_button.configure(text='Fetch invoices')
+                self.business_combo.configure(state='readonly')
                 self.stop_button.configure(text='Stop after current invoice', state='disabled')
                 if self.service: self.rows = self.service.rows
-                if kind == 'error':
+                if finished_connection == 'fetch' and (kind == 'canceled' or self.stop.is_set()):
+                    self.rows, self.service.rows, self.fetched_dates = [], [], None
+                    if self.salesflo_badge.connection_state == 'connecting':
+                        self.salesflo_badge.set_state('unknown')
+                    self.status.set('Fetch canceled. Change the dates and fetch again.')
+                elif kind == 'error':
                     if finished_operation == 'reconnect':
                         self.salesflo_label.set('Sign-in was not completed. The previous saved session was kept; use Reconnect to try again.')
                         self.salesflo_badge.set_state('review')
@@ -278,6 +377,12 @@ class App:
 
     def reconnect_salesflo(self):
         if self.busy: return
+        try:
+            self.check_business_config()
+            self.save_settings()
+        except (DataError, OSError) as error:
+            messagebox.showerror('Check business setup', str(error), parent=self.root)
+            return
         from .salesflo.reconnect import reconnect
         config_file = self.config_file.get()
         # A refreshed login can be another account. Never retain an old selection.
@@ -293,12 +398,18 @@ class App:
             self.salesflo_label.set(label)
             self.salesflo_badge.set_state('connected')
             self.save_settings()
-            self.status.set('Salesflo session verified and saved. Fetch invoices again to review; no imports resumed automatically.')
+            self.status.set('Salesflo browser session saved. Fetch invoices to check invoice access and review; no imports resumed automatically.')
         self.work(lambda: reconnect(config_file, stop=self.stop, progress=self.report_progress), done, reconnecting=True)
 
     def connect(self):
         if self.busy: return
-        self.service = self.service_factory(self.config_file.get(), self.company_file.get().strip())
+        try:
+            self.check_business_config()
+            self.save_settings()
+            self.service = self.service_factory(self.config_file.get(), self.company_file.get().strip(), business_id=self.business_id)
+        except (DataError, OSError) as error:
+            messagebox.showerror('Check business setup', str(error), parent=self.root)
+            return
         self.rows, self.fetched_dates = [], None
         self.quickbooks_badge.set_state('connecting')
         self.connection_task = 'quickbooks'
@@ -315,12 +426,16 @@ class App:
             messagebox.showinfo('Connect QuickBooks', 'Connect QuickBooks first.', parent=self.root)
             return False
         if (self.company_file.get().strip() != self.service.company_file
-                or Path(self.config_file.get()) != self.service.config_file):
+                or Path(self.config_file.get()) != self.service.config_file
+                or (self.business_id and self.business_id != self.service.business_id)):
             messagebox.showinfo('Connection changed', 'Reconnect after changing the company or session file.', parent=self.root)
             return False
         return True
 
     def fetch(self):
+        if self.busy and self.connection_task == 'fetch':
+            self.request_stop()
+            return
         if self.busy or not self.connection_current(): return
         try:
             start, end = parse_date(self.start_date.get()), parse_date(self.end_date.get())
@@ -336,9 +451,9 @@ class App:
             self.rows, self.fetched_dates = rows, (start, end)
             self.salesflo_label.set('Salesflo connected; invoice access verified.')
             self.salesflo_badge.set_state('connected')
-            self.status.set(f'{len(rows)} invoices found by Invoice Date. Ready invoices are selected; already imported bills cannot be selected.'
-                            if rows else 'No invoices for these Invoice Dates. Try another date or range.')
-        self.work(lambda: self.service.fetch(start, end, self.report_progress), done)
+            self.status.set(f'{len(rows)} Serviced invoices found by Invoice Date. Ready invoices are selected; already imported bills cannot be selected.'
+                            if rows else 'No Serviced invoices for these Invoice Dates. Try another date or range.')
+        self.work(lambda: self.service.fetch(start, end, self.report_progress, stop=self.stop), done)
 
     def render(self):
         focused = self.tree.focus()
@@ -398,10 +513,10 @@ class App:
                     prefix = (line['quantity'] + ' × ' + line['rate'] + '  ') if line['kind'] == 'product' else ''
                     text += f"\n{name}: {prefix}{line['amount']}"
                 text += '\n\nQuickBooks total: ' + row.preview['calculated_total']
-                text += '  |  Salesflo printed total: ' + row.commercial['totals']['net amount']
+                text += '  |  Salesflo printed total: ' + printed_total_raw(row.commercial)
                 seen = set()
                 for issue in row.preview['issues']:
-                    if issue['code'] in ('report_line_sum_difference', 'promotion_total_difference', 'printed_total_difference', 'detail_footer_difference', 'service_item', 'advance_tax_rate_difference'):
+                    if issue['code'] in ('report_line_sum_difference', 'promotion_total_difference', 'printed_total_difference', 'detail_footer_difference', 'service_item', 'advance_tax_rate_difference', 'compact_rounding_verified'):
                         message = 'Service items do not track inventory.' if issue['code'] == 'service_item' else issue['message']
                         if message not in seen: text += '\n• ' + message; seen.add(message)
             elif row.invoice and row.invoice.details:
@@ -410,7 +525,9 @@ class App:
                 if row.commercial:
                     totals = row.commercial['totals']
                     tax = advance_tax_info(row.commercial)
-                    text += f"\n\nSalesflo gross: {totals['gross amount']}  |  Discount: {totals['total discount']}  |  Advance tax ({tax['category']} {tax['rate_percent']}%): {totals[tax['column']]}  |  Printed total: {totals['net amount']}"
+                    tax_text = (f"Advance tax ({tax['category']} {tax['rate_percent']}%): {totals[tax['column']]}"
+                                if tax['column'] is not None else 'Advance tax: not shown on source invoice')
+                    text += f"\n\nSalesflo gross: {totals['gross amount']}  |  Discount: {totals['total discount']}  |  {tax_text}  |  Printed total: {printed_total_raw(row.commercial)}"
             if row.result and row.result.get('txn_id'):
                 text += '\n\nQuickBooks transaction: ' + row.result['txn_id']
         self.details.configure(state='normal')
@@ -436,7 +553,7 @@ class App:
         frame = ttk.Frame(window, padding=20)
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='Choose existing QuickBooks records', font=('Segoe UI', 15, 'bold')).pack(anchor='w')
-        ttk.Label(frame, text='Review each match, then Save. Suggestions may come from previous successful imports. This version supports Service products; it creates no customer or item.', wraplength=800).pack(anchor='w', pady=(4, 12))
+        ttk.Label(frame, text='Review each match, then Save. Suggestions may come from previous successful imports. Product matches support Service and Inventory Part items. No customers or items are created.', wraplength=800).pack(anchor='w', pady=(4, 12))
         scroller = ttk.Frame(frame)
         scroller.pack(fill='both', expand=True)
         canvas = tk.Canvas(scroller, highlightthickness=0, background='#f3f5f9')
@@ -493,6 +610,10 @@ class App:
 
     def request_stop(self):
         self.stop.set()
+        if self.connection_task == 'fetch':
+            self.fetch_button.configure(text='Canceling…', state='disabled')
+            self.status.set('Canceling fetch; waiting for the current request to finish…')
+            return
         self.stop_button.configure(state='disabled')
         self.status.set('Canceling Salesflo sign-in; the previous saved session will be kept.' if self.operation == 'reconnect'
                         else 'Stopping after the current invoice completes. Its result will be recorded first.')
@@ -500,6 +621,7 @@ class App:
     def close(self):
         if self.busy:
             messagebox.showinfo('Operation in progress', 'Use Cancel Salesflo connection to finish sign-in first.' if self.operation == 'reconnect'
+                                else 'Use Cancel fetch and wait for the current request to finish.' if self.connection_task == 'fetch'
                                 else 'Wait for the current operation to finish. During import, use Stop after current invoice.', parent=self.root)
             return
         self.root.destroy()
@@ -511,11 +633,11 @@ def main():
     try:
         from .migration import initialize_data
         initialize_data()
-    except (DataError, OSError, ValueError) as error:
+        App(root)
+    except (DataError, OSError, ValueError, sqlite3.Error) as error:
         messagebox.showerror('Saved data needs attention', str(error) if isinstance(error, DataError) else 'Saved data could not be migrated. Original files were kept; check permissions before restarting.', parent=root)
         root.destroy()
         return
-    App(root)
     root.deiconify()
     root.mainloop()
 

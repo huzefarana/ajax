@@ -1,14 +1,38 @@
 import copy
 import json
 from types import SimpleNamespace
+from threading import Event
 
 import pytest
 import requests
 
 from salesflo_qb.config import Config
-from salesflo_qb.domain import DataError
+from salesflo_qb.domain import DataError, FetchCancelled
 from salesflo_qb.salesflo.client import Client, collect
 from salesflo_qb.salesflo.parsers import SessionExpired
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+def test_fetch_cancellation_prevents_http_retries_and_closes_response(monkeypatch, timeout):
+    stop = Event()
+    session = requests.Session()
+    calls, closed = [], []
+    def request(*args, **kwargs):
+        calls.append(True)
+        stop.set()
+        if timeout:
+            raise requests.Timeout()
+        return SimpleNamespace(status_code=503, close=lambda: closed.append(True))
+    monkeypatch.setattr(session, 'request', request)
+    client = Client(Config('https://synthetic.invalid', 'POST', 'GET', {}, {}), session=session)
+    client.stop = stop
+    try:
+        with pytest.raises(FetchCancelled):
+            client.list(1, 100)
+        assert len(calls) == 1
+        assert bool(closed) == (not timeout)
+    finally:
+        client.close()
 
 
 def make_page(list_text, ids, number=1, total=1, records=None):
@@ -18,6 +42,7 @@ def make_page(list_text, ids, number=1, total=1, records=None):
         row = copy.deepcopy(template)
         row["id"] = str(identity)
         row["cell"][0] = str(identity)
+        row["cell"][11] = "Serviced"
         rows.append(row)
     return json.dumps({"page": number, "total": total, "records": len(ids) if records is None else records, "rows": rows})
 
@@ -148,7 +173,25 @@ def test_confirmed_methods_timeout_tls_and_no_redirects(method):
     assert kwargs["verify"] is True and kwargs["allow_redirects"] is False
     assert kwargs["timeout"] == (10, 30)
     assert (kwargs["data"] if method == "POST" else kwargs["params"])["page"] == "2"
+    form = kwargs['data'] if method == 'POST' else kwargs['params']
+    assert (form['_search'], form['searchField'], form['searchOper'], form['searchString']) == ('true', 'InvoiceStatus', 'eq', 'Serviced')
     assert response.closed
+
+
+def test_serviced_search_sweeps_empty_pages_with_unfiltered_totals(store, list_text, detail_text):
+    from salesflo_qb.invoice_preview import list_sources
+    pages = [(1, make_page(list_text, [1], 1, 3, 60)),
+             (2, make_page(list_text, [], 2, 3, 60)),
+             (3, make_page(list_text, [3], 3, 3, 60))]
+    class FilteredClient(ScriptedClient):
+        filtered_status = 'Serviced'
+    sources, hashes = list_sources(FilteredClient(pages, detail_text), rows=20)
+    assert [s.source_id for s in sources] == ['1', '3']
+    assert len(hashes) == 3
+    client = FilteredClient(pages + [pages[0]], detail_text)
+    result = collect(client, store, rows=20)
+    assert result.discovered == 2
+    assert client.ids == ['1', '3']
 
 
 @pytest.mark.parametrize("response", [Response(302), Response(401), Response(200, '<input type="password">')])

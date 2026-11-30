@@ -8,10 +8,10 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, filter_dates, parse_date
-from salesflo_qb.domain import DataError
+from salesflo_qb.domain import DataError, FetchCancelled
 from salesflo_qb.quickbooks.transactions import parse_invoice
 from salesflo_qb.salesflo.parsers import parse_list
-from test_invoice_preview import commercial_html, preview_inputs, posting_response
+from test_invoice_preview import commercial_html, commercial_without_advance_tax, preview_inputs, posting_response
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
         row = copy.deepcopy(original)
         row['id'] = row['cell'][0] = identity
         for index, value in {1:'Synthetic Distributor', 2:number, 5:'Synthetic Store', 6:'NTEST',
-                             8:order, 9:created, 10:'55.355', 11:'Open'}.items(): row['cell'][index] = value
+                             8:order, 9:created, 10:'55.355', 11:'Serviced'}.items(): row['cell'][index] = value
         rows.append(row)
     state = {'rows': rows, 'report_suffix': '', 'calls': [], 'writes': [], 'qb': qb}
     class Client:
@@ -68,6 +68,33 @@ def save_matches(service, row):
     return service.save_mappings(row,values)
 
 
+def test_no_advance_tax_skips_mapping_and_imports_without_tax_line(batch_setup, commercial_without_advance_tax, monkeypatch):
+    service, state = batch_setup
+    for source in state['rows']:
+        source['cell'][10] = '54.00'
+    state['qb']['items'] = [item for item in state['qb']['items'] if item['FullName'] != 'adv-tax']
+    original_factory = service.client_factory
+    def factory():
+        client = original_factory()
+        original_details = client.details
+        client.details = lambda identity: (original_details(identity).replace('55.355', '54.00')
+                                          .replace('55.35', '54.00').replace('18.45', '18.00').replace('36.90', '36.00'))
+        client.invoice_report = lambda identity: commercial_without_advance_tax
+        return client
+    monkeypatch.setattr(service, 'client_factory', factory)
+    row = service.fetch(date(2026,11,24), date(2026,11,24))[0]
+    assert row.status == 'Needs mapping'
+    assert ADVANCE_TAX not in [choice['code'] for choice in service.mapping_choices(row)]
+    save_matches(service, row)
+    assert row.status == 'Ready' and row.selected
+    assert all(line['kind'] != 'advance_tax' for line in row.preview['lines'])
+    service.import_selected([row])
+    assert row.status == 'Imported' and len(state['writes']) == 1
+    assert row.result['verified']
+    assert 'adv-tax' not in state['writes'][0]['invoice_add']
+    assert service.fetch(date(2026,11,24), date(2026,11,24))[0].status == 'Already imported'
+
+
 def test_invoice_date_is_distinct_from_order_date(batch_setup):
     service,state=batch_setup
     rows=service.fetch(date(2026,11,24),date(2026,11,24))
@@ -80,6 +107,105 @@ def test_invoice_date_is_distinct_from_order_date(batch_setup):
     bad=copy.deepcopy(rows[0].source)
     bad.created_at='invalid'
     with pytest.raises(DataError): filter_dates([bad],date(2026,11,24),date(2026,11,25))
+
+
+@pytest.mark.parametrize('stage', ['before', 'pages', 'details', 'report', 'refresh'])
+def test_fetch_can_be_canceled_without_leaving_importable_results(batch_setup, monkeypatch, stage):
+    service, state = batch_setup
+    service.fetch(date(2026,11,24), date(2026,11,25))
+    stop = Event()
+    client = service.client_factory()
+    closed = []
+    monkeypatch.setattr(client, 'close', lambda: closed.append(True))
+    monkeypatch.setattr(service, 'client_factory', lambda: client)
+    calls = []
+    if stage == 'before':
+        stop.set()
+        monkeypatch.setattr(service, 'connect', lambda: pytest.fail('Connected after cancellation'))
+    elif stage == 'refresh':
+        original = service.store
+        def store(path):
+            stop.set()
+            return original(path)
+        monkeypatch.setattr(service, 'store', store)
+    else:
+        method = {'pages':'list', 'details':'details', 'report':'invoice_report'}[stage]
+        original = getattr(client, method)
+        def cancel(*args):
+            calls.append(method)
+            result = original(*args)
+            stop.set()
+            return result
+        monkeypatch.setattr(client, method, cancel)
+    with pytest.raises(FetchCancelled, match='Fetch canceled'):
+        service.fetch(date(2026,11,24), date(2026,11,25), stop=stop)
+    assert service.rows == [] and not state['writes']
+    assert bool(closed) == (stage != 'before')
+    assert len(calls) <= 1
+
+
+def test_fetch_cancel_stops_before_next_list_page(batch_setup, monkeypatch):
+    service, state = batch_setup
+    stop = Event()
+    client = service.client_factory()
+    calls = []
+    def listing(page, rows):
+        calls.append(page)
+        if page == 2:
+            stop.set()
+        return json.dumps({'page':page,'total':3,'records':3,'rows':[state['rows'][0]]})
+    monkeypatch.setattr(client, 'list', listing)
+    monkeypatch.setattr(service, 'client_factory', lambda: client)
+    with pytest.raises(FetchCancelled):
+        service.fetch(date(2026,11,24), date(2026,11,25), stop=stop)
+    assert calls == [1, 2] and service.rows == [] and not state['writes']
+
+
+def test_gui_fetch_button_cancels_then_allows_a_new_fetch(batch_setup, tmp_path, monkeypatch):
+    tk = pytest.importorskip('tkinter')
+    from salesflo_qb import gui
+    try: root = tk.Tk()
+    except tk.TclError: pytest.skip('Tk display unavailable')
+    root.withdraw()
+    try:
+        service, state = batch_setup
+        app = gui.App(root, settings_path=tmp_path/'settings.json')
+        app.service = service
+        monkeypatch.setattr(app, 'connection_current', lambda: True)
+        monkeypatch.setattr(gui.messagebox, 'showerror', lambda *a, **k: pytest.fail('Cancellation showed an error'))
+        workers = []
+        class Worker:
+            def __init__(self, target, **kwargs): workers.append(target)
+            def start(self): pass
+        monkeypatch.setattr(gui, 'Thread', Worker)
+        app.start_date.set('24/11/2026')
+        app.end_date.set('25/11/2026')
+        app.fetch_button.invoke()
+        assert app.busy and app.fetch_button['text'] == 'Cancel fetch'
+        assert str(app.fetch_button['state']) == 'normal'
+        assert str(app.import_button['state']) == 'disabled'
+        app.fetch_button.invoke()
+        assert app.stop.is_set() and app.fetch_button['text'] == 'Canceling…'
+        workers.pop()()
+        app.poll()
+        assert not app.busy and app.fetch_button['text'] == 'Fetch invoices'
+        assert str(app.fetch_button['state']) == 'normal'
+        assert app.rows == [] and service.rows == [] and app.fetched_dates is None
+        assert 'Fetch canceled' in app.status.get()
+        assert str(app.import_button['state']) == 'disabled'
+        app.end_date.set('24/11/2026')
+        app.fetch_button.invoke()
+        assert not app.stop.is_set()
+        workers.pop()()
+        app.poll()
+        assert not app.busy and len(app.rows) == 1
+        assert app.fetched_dates == (date(2026,11,24), date(2026,11,24))
+        assert app.fetch_button['text'] == 'Fetch invoices'
+        assert not state['writes']
+    finally:
+        for timer in root.tk.call('after', 'info'):
+            root.after_cancel(timer)
+        root.destroy()
 
 
 def test_saved_ids_survive_rename_and_are_company_scoped(batch_setup):
@@ -95,6 +221,42 @@ def test_saved_ids_survive_rename_and_are_company_scoped(batch_setup):
     service.refresh()
     assert row.status=='Needs mapping'
     assert not state['writes']
+
+
+@pytest.mark.parametrize('product_types', [('Inventory', 'Inventory'), ('Inventory', 'Service')])
+def test_inventory_parts_can_be_matched_imported_and_recognized_as_duplicates(batch_setup, product_types):
+    service, state = batch_setup
+    for item, kind, name in zip(state['qb']['items'], product_types,
+                                ['GLOW Mi:309 FW Mens Power 75ml', 'UJOBA:183 Cream']):
+        item.update(type=kind, FullName=name)
+    state['qb']['items'].extend([
+        {'FullName': 'Inactive inventory', 'ListID': 'INACTIVE', 'type': 'Inventory', 'IsActive': 'false'},
+        {'FullName': 'Unsupported product', 'ListID': 'NON-INVENTORY', 'type': 'NonInventory', 'IsActive': 'true'},
+        {'FullName': 'Assembly', 'ListID': 'ASSEMBLY', 'type': 'InventoryAssembly', 'IsActive': 'true'}])
+    row = service.fetch(date(2026,11,24), date(2026,11,24))[0]
+    choices = service.mapping_choices(row)
+    for choice in choices:
+        ids = {item['ListID'] for item in choice['records']}
+        if choice['code'].startswith('SKU'):
+            assert ids == {'FAKE-Product One', 'FAKE-Product Two'}
+        elif choice['code'] == DISCOUNT:
+            assert ids == {'FAKE-disc'}
+        elif choice['code'] == ADVANCE_TAX:
+            assert ids == {'FAKE-adv-tax'}
+    ids = {'SKU00001': 'FAKE-Product One', 'SKU00002': 'FAKE-Product Two',
+           DISCOUNT: 'FAKE-disc', ADVANCE_TAX: 'FAKE-adv-tax', 'NTEST': 'FAKE-Synthetic Store'}
+    service.save_mappings(row, {(choice['kind'], choice['code']): ids[choice['code']] for choice in choices})
+    assert row.status == 'Ready' and row.selected
+    assert row.preview['lines'][0]['quickbooks_item']['FullName'] == 'GLOW Mi:309 FW Mens Power 75ml'
+    service.import_selected([row])
+    assert row.status == 'Imported' and row.result['verified']
+    xml = ET.fromstring(state['writes'][0]['invoice_add'])
+    product = xml.findall('.//InvoiceLineAdd')[0]
+    assert product.findtext('ItemRef/ListID') == 'FAKE-Product One'
+    assert product.findtext('Quantity') == '2' and product.findtext('Rate') == '10'
+    assert product.findtext('Amount') == '20'
+    assert service.fetch(date(2026,11,24), date(2026,11,24))[0].status == 'Already imported'
+    assert len(state['writes']) == 1
 
 
 def test_import_only_selected_and_skip_on_next_fetch(batch_setup):
@@ -151,6 +313,25 @@ def test_missing_mapping_and_unready_row_cannot_be_imported(batch_setup):
     row=service.fetch(date(2026,11,24),date(2026,11,24))[0]
     with pytest.raises(DataError,match='ready'): service.import_selected([row])
     with pytest.raises(DataError): service.save_mappings(row,{})
+    assert not state['writes']
+
+
+def test_non_serviced_invoices_are_skipped_before_detail_requests(batch_setup):
+    service, state = batch_setup
+    state['rows'][0]['cell'][11] = 'Open'
+    rows = service.fetch(date(2026, 11, 24), date(2026, 11, 25))
+    assert [row.source.source_id for row in rows] == ['124']
+    assert state['calls'] == [('details', '124')]
+    assert not state['writes']
+
+
+def test_status_change_after_review_blocks_import(batch_setup):
+    service, state = batch_setup
+    row = service.fetch(date(2026, 11, 24), date(2026, 11, 24))[0]
+    save_matches(service, row)
+    state['rows'][0]['cell'][11] = 'Open'
+    service.import_selected([row])
+    assert row.status == 'Failed'
     assert not state['writes']
 
 
@@ -226,6 +407,7 @@ def test_gui_reconnect_clears_old_selection_and_does_not_resume_import(batch_set
         rows=service.fetch(date(2026,11,24),date(2026,11,24))
         save_matches(service,rows[0])
         app=gui.App(root,settings_path=tmp_path/'desktop-settings.json')
+        monkeypatch.setattr(app, 'check_business_config', lambda: None)
         app.service,app.rows=service,rows
         app.fetched_dates=(date(2026,11,24),date(2026,11,24))
         calls=[]

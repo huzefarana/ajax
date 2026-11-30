@@ -2,22 +2,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
-import ntpath
 from pathlib import Path
 import sqlite3
 
 from .config import Config
-from .domain import DataError, Invoice, canonical_json, digest
+from .domain import DataError, FetchCancelled, Invoice, canonical_json, check_fetch_cancelled, digest
 from .invoice_preview import build_preview, list_sources
-from .posting import candidates, company_key, desktop_write_once, matching_lines, post_once, prepare_post
+from .posting import SUPPORTED_PRODUCT_TYPES, candidates, company_key, desktop_write_once, matching_lines, post_once, prepare_post
 from .quickbooks.inspect import inspect_quickbooks
 from .salesflo.client import Client
-from .salesflo.commercial import parse_commercial, report_decimal
+from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
 from .salesflo.parsers import SessionExpired, parse_details
-from .storage import Store, now
+from .storage import Store
 from . import paths
 
 DISCOUNT = '@adjustment:discount'
@@ -72,25 +72,34 @@ def review_hash(preview):
                                  ('source_key', 'source_invoice', 'commercial_report', 'company_file', 'customer', 'lines', 'calculated_total')}))
 
 
-def ledger_states(path, company):
+def ledger_states(path, company, business_id='legacy'):
     if not Path(path).exists():
         return {}
-    with sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
-        return {r['invoice_key']: dict(r) for r in db.execute('SELECT * FROM sync_states WHERE company=?', (company,))}
+        columns = {r[1] for r in db.execute('PRAGMA table_info(sync_states)')}
+        if 'business_id' not in columns:
+            if business_id != 'legacy': return {}
+            rows = db.execute('SELECT * FROM sync_states WHERE company=?', (company,))
+        else:
+            rows = db.execute('SELECT * FROM sync_states WHERE company=? AND business_id=?', (company, business_id))
+        return {r['invoice_key']: dict(r) for r in rows}
 
 
-def required_codes(invoice):
+def required_codes(invoice, commercial=None):
     if not invoice.details:
         raise DataError('Invoice details are unavailable')
-    return [('customer', invoice.source.customer_code), *dict.fromkeys(('item', line.sku) for line in invoice.details.lines),
-            ('item', DISCOUNT), ('item', ADVANCE_TAX)]
+    codes = [('customer', invoice.source.customer_code), *dict.fromkeys(('item', line.sku) for line in invoice.details.lines),
+             ('item', DISCOUNT)]
+    if commercial is None or advance_tax_info(commercial)['column'] is not None:
+        codes.append(('item', ADVANCE_TAX))
+    return codes
 
 
 def mapped_preview(invoice, commercial, qb, store, company_file):
     company = company_key(company_file)
     resolved = {}
-    for kind, code in required_codes(invoice):
+    for kind, code in required_codes(invoice, commercial):
         mapping = store.mapping(company, invoice, kind, code)
         if not mapping:
             label = 'invoice discount' if code == DISCOUNT else 'advance tax' if code == ADVANCE_TAX else code
@@ -105,14 +114,15 @@ def mapped_preview(invoice, commercial, qb, store, company_file):
     report = build_preview(invoice, commercial, qb, company_file=company_file,
                            customer_name=resolved['customer', invoice.source.customer_code],
                            item_names={line.sku: resolved['item', line.sku] for line in invoice.details.lines},
-                           discount_name=resolved['item', DISCOUNT], advance_tax_name=resolved['item', ADVANCE_TAX])
+                           discount_name=resolved['item', DISCOUNT], advance_tax_name=resolved.get(('item', ADVANCE_TAX)))
     report.update(source_invoice=invoice.to_dict(), existing_invoices=qb['invoices'], quickbooks_preferences=qb['preferences'])
     return report
 
 
 class BatchService:
     def __init__(self, config_file, company_file, *, review_db=None, posting_db=None,
-                 client_factory=None, inspector=inspect_quickbooks, writer=desktop_write_once):
+                 client_factory=None, inspector=inspect_quickbooks, writer=desktop_write_once, business_id='legacy'):
+        self.business_id = business_id
         self.config_file, self.company_file = Path(config_file), company_file
         if review_db is None or posting_db is None:
             from .migration import initialize_data
@@ -124,43 +134,78 @@ class BatchService:
         self.qb = None
         self.rows = []
 
+    def store(self, path):
+        return Store(path, business_id=self.business_id)
+
+    def check_business(self):
+        from .businesses import Businesses
+        profiles = Businesses(self.review_db).all()
+        business = next((b for b in profiles if b['business_id'] == self.business_id), None)
+        if business is None:
+            if self.business_id != 'legacy':
+                raise DataError('Select a saved business before connecting.')
+            return  # Backwards-compatible CLI and offline legacy stores.
+        if Config.read(self.config_file, use_saved_session=False).origin != business['origin']:
+            raise DataError('The Salesflo configuration differs from the selected business subdomain.')
+        if self.config_file.resolve() != Path(business['config_file']).resolve():
+            raise DataError('The Salesflo session file differs from the saved business settings.')
+        if business['company_file'] and company_key(business['company_file']) != company_key(self.company_file):
+            raise DataError('The QuickBooks company differs from the saved business settings.')
+
     def connect(self):
+        self.check_business()
         qb = self.inspector(include_invoices=True, include_preferences=True)
         if self.company_file and company_key(qb['company_file']) != company_key(self.company_file):
             raise DataError('The open QuickBooks company differs from the selected company. Open the correct company first.')
         self.company_file, self.qb = qb['company_file'], qb
         return qb
 
-    def fetch(self, start, end, progress=lambda message: None):
+    def fetch(self, start, end, progress=lambda message: None, stop=None):
         filter_dates([], start, end)
+        self.rows = []
+        check_fetch_cancelled(stop)
         progress('Checking QuickBooks company and existing invoices…')
         self.connect()
+        check_fetch_cancelled(stop)
         client = self.client_factory()
         try:
+            client.stop = stop
             progress('Reading Salesflo invoice dates…')
-            sources, _ = list_sources(client, max_pages=100, rows=100)
+            sources, _ = list_sources(client, max_pages=100, rows=100, stop=stop)
             sources = filter_dates(sources, start, end)
             rows = []
             for index, source in enumerate(sources, 1):
                 progress(f'Reading invoice {index} of {len(sources)}: {source.invoice_number}')
+                check_fetch_cancelled(stop)
                 row = ReviewRow(source)
                 try:
                     row.invoice = Invoice(source, parse_details(client.details(source.source_id)))
+                    check_fetch_cancelled(stop)
                     row.commercial = parse_commercial(client.invoice_report(source.source_id))
-                except SessionExpired:
+                    check_fetch_cancelled(stop)
+                except (SessionExpired, FetchCancelled):
                     raise
                 except DataError as error:
                     row.reason = str(error)
                 rows.append(row)
         finally:
             client.close()
+        check_fetch_cancelled(stop)
         self.rows = rows
-        return self.refresh()
+        try:
+            result = self.refresh(stop=stop)
+            check_fetch_cancelled(stop)
+            return result
+        except FetchCancelled:
+            self.rows = []
+            raise
 
-    def refresh(self):
-        states = ledger_states(self.posting_db, company_key(self.company_file))
-        with Store(self.review_db) as store:
+    def refresh(self, *, stop=None):
+        check_fetch_cancelled(stop)
+        states = ledger_states(self.posting_db, company_key(self.company_file), self.business_id)
+        with self.store(self.review_db) as store:
             for row in self.rows:
+                check_fetch_cancelled(stop)
                 row.selected, row.preview, row.reviewed_hash = False, None, ''
                 if row.invoice is None or row.commercial is None:
                     continue
@@ -198,7 +243,7 @@ class BatchService:
         if row.invoice is None:
             raise DataError('No valid detail lines are available to map')
         choices, suggestions = [], {}
-        for state in ledger_states(self.posting_db, company_key(self.company_file)).values():
+        for state in ledger_states(self.posting_db, company_key(self.company_file), self.business_id).values():
             if state['state'] != 'imported': continue
             snapshot = json.loads(state['mapping_versions']).get('preview', {})
             previous = snapshot.get('source_invoice', {}).get('source', {})
@@ -209,13 +254,13 @@ class BatchService:
             for line in snapshot.get('lines', []):
                 code = line.get('source_sku') if line['kind'] == 'product' else DISCOUNT if line['kind'] == 'discount' else ADVANCE_TAX
                 suggestions.setdefault(('item', code), set()).add(line['quickbooks_item']['ListID'])
-        with Store(self.review_db) as store:
-            for kind, code in required_codes(row.invoice):
+        with self.store(self.review_db) as store:
+            for kind, code in required_codes(row.invoice, row.commercial):
                 mapping = store.mapping(company_key(self.company_file), row.invoice, kind, code)
                 records = self.qb['customers'] if kind == 'customer' else self.qb['items']
                 if code == DISCOUNT: records = [r for r in records if r.get('type') == 'Discount']
                 elif code == ADVANCE_TAX: records = [r for r in records if r.get('type') == 'OtherCharge']
-                elif kind == 'item': records = [r for r in records if r.get('type') == 'Service']
+                elif kind == 'item': records = [r for r in records if r.get('type') in SUPPORTED_PRODUCT_TYPES]
                 records = [r for r in records if r.get('IsActive') == 'true']
                 label = row.source.customer_name if kind == 'customer' else next(
                     (line.description for line in row.invoice.details.lines if line.sku == code),
@@ -233,17 +278,15 @@ class BatchService:
         for choice in choices:
             if values[choice['kind'], choice['code']] not in {r['ListID'] for r in choice['records']}:
                 raise DataError('Choose an active QuickBooks record from the dropdown')
-        with Store(self.review_db) as store:
+        with self.store(self.review_db) as store:
             with store.db:
                 for (kind, code), list_id in values.items():
-                    store.db.execute('''INSERT INTO mappings VALUES (?,?,?,?,?,?,?,1,?)
-                        ON CONFLICT(company,origin,distributor,kind,source_code) DO UPDATE SET
-                        list_id=excluded.list_id,unit_conversion='',version=mappings.version+1,updated_at=excluded.updated_at
-                        WHERE mappings.list_id<>excluded.list_id OR mappings.unit_conversion<>'' ''',
-                        (company_key(self.company_file), row.source.origin, row.source.distributor, kind, code, list_id, '', now()))
+                    store.save_mapping(company_key(self.company_file), row.source.origin,
+                                       row.source.distributor, kind, code, list_id)
         return self.refresh()
 
     def import_selected(self, selected, progress=lambda message: None, stop=None):
+        self.check_business()
         if not selected or len({r.source.key for r in selected}) != len(selected):
             raise DataError('Select one or more distinct ready invoices')
         if any(r not in self.rows or r.status not in SELECTABLE or not r.reviewed_hash for r in selected):
@@ -255,7 +298,7 @@ class BatchService:
             sources, _ = list_sources(client, max_pages=100, rows=100)
             current = {s.key: s for s in sources}
             # One ledger lock covers the whole batch, including final read/write checks.
-            with Store(self.posting_db) as ledger:
+            with self.store(self.posting_db) as ledger:
                 for index, row in enumerate(selected, 1):
                     if stopped or (stop and stop.is_set()):
                         row.status, row.reason, row.selected = 'Not attempted', 'Stopped before this invoice. Fetch again to review.', False
@@ -267,7 +310,7 @@ class BatchService:
                         invoice = Invoice(source, parse_details(client.details(source.source_id)))
                         commercial = parse_commercial(client.invoice_report(source.source_id))
                         qb = self.inspector(include_invoices=True, include_preferences=True)
-                        with Store(self.review_db) as store:
+                        with self.store(self.review_db) as store:
                             preview = mapped_preview(invoice, commercial, qb, store, self.company_file)
                         if review_hash(preview) != row.reviewed_hash:
                             raise DataError('Invoice, mapping or QuickBooks setup changed since preview. Fetch again before importing.')

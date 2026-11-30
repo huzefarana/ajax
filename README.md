@@ -9,6 +9,68 @@ Each Salesflo bill remains a separate invoice. All numeric source values are sto
 as strings and exposed as `Decimal` values for calculations. No amounts, discounts,
 units, taxes or posting dates are invented to make an invoice balance.
 
+## Multiple businesses
+
+One installation supports multiple saved businesses. In the desktop screen, use
+**Add business**, enter a business name and its Salesflo subdomain (for example
+`santex` for `https://santex.salesflo.com`), and optionally enter its QuickBooks
+company-file path. Connect QuickBooks and sign into Salesflo for that business.
+Use the **Business** dropdown to switch. Switching clears the current preview and
+selection; connect to the selected business's QuickBooks company and fetch again.
+All businesses use customer-wise invoices. Loadform aggregation and automatic
+customer/item creation are not included.
+
+Advance tax is read from each invoice report. Reports without an advance-tax
+column do not require an advance-tax mapping or create a QuickBooks tax line.
+Reports with an ATL/Non-ATL column retain their tax mapping, supported-rate and
+amount checks, including when the displayed tax amount is zero. Missing tax
+columns never disable invoice-total reconciliation or other tax checks.
+
+Printed reports are recognized by their headers, independently of the business
+name or subdomain. The detailed report and the compact ten-column piece-quantity
+cash memo are supported. Both normalize to the same invoice fields and use the
+shared mapping, duplicate and posting checks. Unknown layouts report their missing
+and unrecognized columns instead of guessing field positions.
+
+For the compact report, QuickBooks receives gross less the displayed discount,
+not the whole-rupee printed total. For example, `2,049.16 - 341.53 = 1,707.63` is
+imported as `1,707.63`; a printed `1,708` must agree with rounding that amount to
+the nearest rupee (half up). Each displayed compact net/discount line must equal
+the corresponding precise detail amount rounded to two decimals (half up). The
+invoice discount must equal the rounded sum of precise discounts, the exact source
+total must equal the sum of precise net lines and round to the calculated total,
+and the detail footer must equal the sum of individually rounded net lines. This
+can prove an accumulated difference exceeding one paisa without raising a blanket
+tolerance. The proof is saved with the preview and recalculated before posting.
+Original report columns and printed amounts remain in the review snapshot. This
+does not widen rounding tolerances for the detailed template. Compact cartons,
+free units and nonzero Special TO remain blocked.
+Order date/status absent from the compact report are not invented: eligibility
+comes from the freshly checked invoice grid, and its identity must agree with
+the report and detail view.
+
+Business profiles are stored in the `businesses` table in the shared
+`review.sqlite3`. Cached invoices, lines, responses, mappings, import states,
+attempts and runs carry a `business_id`. The existing shared `posting.sqlite3`
+remains the posting ledger and also scopes its records by business. Databases are
+shared across businesses, rather than creating a database per business. Each
+business gets its own configuration and dedicated browser/session identity.
+
+Existing records retain the reserved `legacy` business ID. Existing connection
+settings are adopted as **Existing business** when their configuration is present.
+The first upgrade of a populated version-one database saves a SQLite backup next
+to it named `<database>.before-businesses.bak` before applying the transactional
+schema upgrade. Keep this backup with the original configuration for recovery;
+older app versions cannot open the new schema.
+
+To inspect mappings, open `review.sqlite3` read-only in a SQLite viewer, select
+`businesses` to find the business ID, then filter `mappings` by `business_id`.
+The CLI accepts global `--business-id ID` before the subcommand to select a saved
+business. Its default remains `legacy` for compatibility. Live commands still
+require their explicit configuration/company arguments; these must agree with
+the selected business. An explicit `--db` changes the review database only, not
+the shared posting ledger.
+
 ## Install on Windows
 
 Requires Python 3.11 or newer; the development environment uses Python 3.13.
@@ -104,8 +166,15 @@ thread, so the window remains responsive while invoices are fetched/imported.
    **Yesterday** fill both bounds. The default is today's Pakistan date.
 3. Click **Fetch invoices**. Filtering uses grid column 9 (Invoice Date, including
    its source calendar date), not column 8 (Order Date) or the report's print date.
-   Filtering is local over the complete returned list, with at most 100 pages of
-   100 records. No unverified server-side date filter is invented.
+   The list request filters Salesflo status to **Serviced**; other statuses are
+   excluded before detail/report requests. The date range is applied locally,
+   with at most 100 pages of 100 records. Salesflo retains unfiltered pagination
+   totals for status searches, so every reported page is checked, including empty
+   filtered pages. Import rechecks status and allows only Serviced invoices.
+   While fetching, **Fetch invoices** becomes **Cancel fetch**. Canceling stops
+   further requests after the active request finishes or times out and clears the
+   unfinished preview. You can then change the dates and fetch again. Canceling
+   a fetch does not import invoices or change the saved login session.
 4. For missing mappings, choose a row and click **Match customer / items**.
    Choose existing QuickBooks records from dropdowns, then **Save matches**.
    Reusable mappings are scoped by verified company path, Salesflo origin,
@@ -135,7 +204,7 @@ Its connection paths are saved in AppData's `desktop-settings.json`; browser-ref
 session cookies use the protected session file described below. Changing company/session paths requires
 reconnecting, and changing dates requires fetching again. No queued selection is
 automatically resumed after restart. All existing single-invoice accounting gates
-still apply: Service products, the observed report/tax layout and rounding policy,
+still apply: Service or Inventory Part products, the supported report/tax layouts and rounding policies,
 and the verified sales-tax-disabled QuickBooks setup. Unsupported bills remain
 blocked for review. Missing mappings are handled in the screen.
 
@@ -162,12 +231,12 @@ No Playwright browser download is needed: this flow uses the existing Chrome
 installation. In the app, click **Connect / Reconnect Salesflo**, then sign in
 normally in the dedicated browser window. The app neither reads the login form
 nor submits/stores a username or password. It waits up to ten minutes for the
-browser to leave the login page on the configured Salesflo origin, then uses only
-that origin's relevant cookies to verify the read-only invoice-list endpoint.
-A redirect alone is not considered login success.
+browser to leave the login page on the configured Salesflo origin, then saves only
+that origin's relevant, unexpired cookies. Connecting does not request or parse
+the invoice list; invoice access is checked when you fetch invoices.
 
-After successful verification, the window closes and the app shows **Salesflo
-connected**. Cookies rotated by that verification request are retained. Fetch
+After the browser session is saved, the window closes and the app shows **Salesflo
+connected**. This indicates a saved browser session; fetching verifies invoice access. Fetch
 invoices again to review the selected account's data; old selections are cleared
 and no import automatically resumes. If sign-in fails, the user closes the browser,
 the connection is canceled, or the timeout expires, the previous saved API session
@@ -411,12 +480,18 @@ The importer rechecks the expected open company, preferences and potential dupli
 invoices in the same SDK session immediately before a single InvoiceAdd call. No
 ProcessRequest write is automatically retried. Authorization is completed by the user.
 
-This initial writer supports Open bills with the verified Service items, a fixed
-Discount item, an OtherCharge advance-tax item, and QuickBooks sales-tax-disabled
+The writer supports Serviced bills with existing active Service or Inventory Part
+items, a mapped Discount item, an OtherCharge advance-tax item when the invoice
+includes advance tax, and QuickBooks sales-tax-disabled
 preferences. It preserves the existing item/account setup; it creates no customers,
-items or accounts. It accepts only up to one paisa of the observed source rounding
-differences, requires the explicitly approved total, and adds no balancing line.
-Larger differences, additional GST/further tax and inventory items are blocked.
+items or accounts. It uses the verified rounding policy for the recognized report
+template, requires the explicitly approved total, and adds no balancing line.
+Larger unsupported differences, additional GST/further tax, Non-inventory products
+and Inventory Assembly products are blocked. Product dropdowns include both
+Service and Inventory Part items, preserving full parent/subitem names and saving
+their ListIDs. Inventory invoice lines use the reviewed source quantity, rate and
+amount with the selected item's existing QuickBooks setup; no separate inventory
+adjustment is created. Unit conversion remains unsupported.
 
 The posting date is the current date in Pakistan (UTC+05:00). QuickBooks assigns
 its own invoice number. The complete Salesflo number is preserved in Memo and Other;

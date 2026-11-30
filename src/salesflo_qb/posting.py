@@ -16,7 +16,9 @@ import xml.etree.ElementTree as ET
 from .domain import DataError, Invoice, decimal_value
 from .quickbooks.inspect import query_xml
 from .quickbooks.transactions import invoice_add_xml, parse_invoice
-from .salesflo.commercial import advance_tax_info, report_decimal
+from .salesflo.commercial import COMPACT_TEMPLATE, advance_tax_info, printed_total_matches, report_decimal
+
+SUPPORTED_PRODUCT_TYPES = frozenset(('Service', 'Inventory'))
 
 
 def company_key(path):
@@ -68,32 +70,43 @@ def prepare_post(preview, expected_total):
     if expected != decimal_value(preview['calculated_total']) or expected != expected.quantize(Decimal('0.01')):
         raise DataError('Preview total differs from the explicitly approved --expected-total')
     invoice = Invoice.from_dict(preview['source_invoice'])
-    if invoice.source.status.casefold() != 'open':
-        raise DataError('This first posting implementation only supports Open invoices')
-    if any(r['kind'] == 'product' and r['quickbooks_item']['type'] != 'Service' for r in preview['lines']):
-        raise DataError('This first posting test only supports the verified Service item setup')
+    if invoice.source.status.casefold() != 'serviced':
+        raise DataError('Only Serviced Salesflo invoices can be imported')
+    if any(r['kind'] == 'product' and r['quickbooks_item']['type'] not in SUPPORTED_PRODUCT_TYPES for r in preview['lines']):
+        raise DataError('Product items must be Service or Inventory Part items')
     preferences = preview.get('quickbooks_preferences')
     if not preferences or 'SalesTaxPreferences' in preferences:
         raise DataError('This first posting test requires verified sales-tax-disabled QuickBooks preferences')
     critical = {'discount_arithmetic_difference', 'unsupported_sales_tax', 'advance_tax_rate_difference'}
     if any(issue['code'] in critical for issue in preview['issues']):
         raise DataError('Preview contains an unsupported accounting discrepancy')
-    if (invoice.details is None or invoice.details.footer_total_raw is None
+    commercial = preview['commercial_report']
+    compact = commercial.get('template') == COMPACT_TEMPLATE
+    if compact:
+        from .salesflo.commercial_compact import verify_rounding
+        proof = verify_rounding(invoice, commercial)
+        if decimal_value(proof['calculated_total']) != expected:
+            raise DataError('Compact verified total differs from the approved total')
+    elif (invoice.details is None or invoice.details.footer_total_raw is None
             or abs(decimal_value(invoice.details.footer_total_raw) - expected) > Decimal('0.01')):
         raise DataError('Detail-view total is missing or differs from the approved total by more than one paisa')
-    commercial = preview['commercial_report']
     totals = commercial['totals']
-    # Only the observed one-paisa display differences are accepted; never hide
-    # a larger mismatch behind the prototype's rounding policy.
+    # Normalized monetary totals retain the one-paisa checks. A recognized
+    # template may separately print its total rounded to a whole rupee.
     tax_column = advance_tax_info(commercial)['column']
     for key in ('gross amount', 'total discount', 'gross amount after discount', 'invoice amount', tax_column, 'net amount'):
+        if key is None:
+            continue
+        if compact:
+            continue  # Each line and invoice total was proven from precise details above.
         line_sum = sum((report_decimal(r[key]) for r in commercial['lines']), Decimal('0'))
         if abs(line_sum - report_decimal(totals[key])) > Decimal('0.01'):
             raise DataError('Report line/footer discrepancy exceeds one paisa')
     promo_sum = sum((report_decimal(r['amount_raw']) for r in commercial['promotions']), Decimal('0'))
     if abs(promo_sum - report_decimal(totals['total discount'])) > Decimal('0.01'):
         raise DataError('Promotion discrepancy exceeds one paisa')
-    if (abs(report_decimal(totals['net amount']) - expected) > Decimal('0.01')
+    if (not printed_total_matches(commercial, expected)
+            or abs(report_decimal(totals['net amount']) - expected) > Decimal('0.01')
             or abs(invoice.source.amount - expected) > Decimal('0.01')):
         raise DataError('Source total discrepancy exceeds one paisa')
     posting_date = datetime.now(timezone(timedelta(hours=5))).date().isoformat()

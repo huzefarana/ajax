@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, ROUND_HALF_UP
 from bs4 import BeautifulSoup
 
 from ..domain import DataError, decimal_value, normalize
@@ -13,6 +14,22 @@ COLUMNS = ["product code/description", "bar code", "hs code", "ctn size", "ctn",
            "total discount", "gross amount after discount", "gst 18%", "further tax 4%",
            "invoice amount", "non atl 2.50%", "net amount"]
 MONEY_COLUMNS = COLUMNS[6:]
+COMPACT_TEMPLATE = 'compact-pieces-v1'
+COMPACT_COLUMNS = ['item / product name', 'sku code', 'ctn', 'pcs', 'free units',
+                   't.p. per box', 'gross amount', 'total discount', 'net amount', 'n.p per box']
+
+
+def printed_total_raw(report):
+    return report.get('printed_net_amount_raw', report['totals']['net amount'])
+
+
+def printed_total_matches(report, amount):
+    """Whole-rupee printing is allowed only for the recognized compact layout."""
+    raw = printed_total_raw(report)
+    printed = report_decimal(raw)
+    if report.get('template') == COMPACT_TEMPLATE and '.' not in raw:
+        return printed == amount.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+    return abs(printed - amount) <= Decimal('0.01')
 
 
 def advance_tax_info(report):
@@ -31,6 +48,8 @@ def _tax_header(headers):
             if rate != expected:
                 raise DataError('Unsupported advance-tax rate for ' + category + '; review the source invoice')
             matches.append({'column': header, 'category': category, 'rate_percent': str(expected)})
+    if not matches:
+        return {'column': None, 'category': 'None', 'rate_percent': '0'}
     if len(matches) != 1:
         raise DataError('Expected exactly one ATL 0.50% or Non-ATL 2.50% advance-tax column')
     return matches[0]
@@ -54,10 +73,17 @@ def parse_commercial(text: str) -> dict:
     if not rows:
         raise DataError("Commercial invoice table is empty")
     headers = [label_key(c.get_text(" ", strip=True)) for c in rows[0].find_all(["th", "td"], recursive=False)]
+    if len(headers) == len(COMPACT_COLUMNS) and set(headers) == set(COMPACT_COLUMNS):
+        from .commercial_compact import parse_compact
+        return parse_compact(soup, rows, headers)
     advance_tax = _tax_header(headers)
-    expected_columns = [advance_tax['column'] if column == 'non atl 2.50%' else column for column in COLUMNS]
+    expected_columns = [advance_tax['column'] if column == 'non atl 2.50%' else column
+                        for column in COLUMNS if column != 'non atl 2.50%' or advance_tax['column'] is not None]
     if len(headers) != len(expected_columns) or set(headers) != set(expected_columns):
-        raise DataError("Unsupported commercial invoice columns; review tax/layout changes")
+        missing = sorted(set(expected_columns) - set(headers))
+        unexpected = sorted(set(headers) - set(expected_columns))
+        raise DataError('Unsupported commercial invoice columns. Missing: ' + ', '.join(missing)
+                        + '; unrecognized: ' + ', '.join(unexpected))
     metadata = {}
     for row in soup.select("table.storeinfo tr"):
         cells = row.find_all(["th", "td"], recursive=False)
@@ -120,7 +146,7 @@ def parse_commercial(text: str) -> dict:
             promotions.append({"description": label, "amount_raw": raw})
     if promotion_total is None:
         raise DataError("Promotion total is missing")
-    return {"invoice_number": metadata["invoice no #"], "customer_name": normalize(customer[1]),
+    return {"template": "detailed-v1", "invoice_number": metadata["invoice no #"], "customer_name": normalize(customer[1]),
             "customer_code": normalize(customer[2]), "metadata": metadata, "lines": items,
             "totals": footer, "promotions": promotions, "promotion_total_raw": promotion_total,
             "advance_tax": advance_tax}

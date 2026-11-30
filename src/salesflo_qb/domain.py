@@ -12,6 +12,15 @@ class DataError(ValueError):
     """Invalid or unsupported source data; never silently discard it."""
 
 
+class FetchCancelled(DataError):
+    """The user canceled a fetch; partial results must not be imported."""
+
+
+def check_fetch_cancelled(stop):
+    if stop is not None and stop.is_set():
+        raise FetchCancelled('Fetch canceled. Change the dates and fetch again.')
+
+
 def normalize(value: str) -> str:
     return " ".join(value.split())
 

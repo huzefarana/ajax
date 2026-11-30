@@ -61,7 +61,7 @@ def preview(store, company: str, *, date_basis="unspecified", start=None, end=No
                         "source_hash": invoice.canonical_hash, "review_state": status,
                         "real_post_ready": False, "invoice": invoice.to_dict(), "mappings": mappings,
                         "issues": [{"code": i.code, "message": i.message} for i in issues]})
-    latest = store.db.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
+    latest = store.db.execute("SELECT * FROM sync_runs WHERE business_id=? ORDER BY id DESC LIMIT 1", (store.business_id,)).fetchone()
     collection = dict(latest) if latest else None
     return {"result": "NOT IMPORTED", "phase": 1, "generated_at": now(), "company": company,
             "latest_collection": collection,

@@ -17,7 +17,7 @@ def commercial_html():
         return '<tr ' + attributes + '>' + ''.join('<td>' + escape(v) + '</td>' for v in values) + '</tr>'
     identity = [('M/S :', 'Synthetic Store [ NTEST ]'), ('Invoice No # :', 'INV-TEST'),
                 ('Date/Day :', '25 November 2026/Wednesday'), ('Order Date :', '24 November 2026/Tuesday'),
-                ('Invoice Status :', 'Open')]
+                ('Invoice Status :', 'Serviced')]
     product1 = ['0001 Product One', 'B1', 'H1', '24', '0', '2', '12', '10', '20.00', '5', '1',
                 '2.00', '18.00', '0.00', '0.00', '18.00', '0.45', '18.45']
     product2 = ['0002 Product Two', 'B2', 'H2', '24', '0', '4', '12', '10', '40.00', '5', '2',
@@ -35,10 +35,24 @@ def commercial_html():
 
 
 @pytest.fixture
+def commercial_without_advance_tax(commercial_html):
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(commercial_html, 'html.parser')
+    for row in soup.select('table#report > tr'):
+        cells = row.find_all(['td', 'th'], recursive=False)
+        if len(cells) != 18:
+            continue
+        if row.get('id') == 'footer' or cells[0].get_text() != COLUMNS[0]:
+            cells[17].string = cells[15].get_text()
+        cells[16].decompose()
+    return str(soup)
+
+
+@pytest.fixture
 def preview_inputs(commercial_html):
     source = SourceInvoice('https://synthetic.invalid', 'Synthetic Distributor', '123', 'INV-TEST',
                            'Synthetic Store', 'NTEST', '24 Nov 2026', '24 Nov 2026 08:39:27 PM',
-                           '55.355', 'Open', [])
+                           '55.355', 'Serviced', [])
     details = Details({'_invoice_number': 'INV-TEST', '_customer': 'Synthetic Store', '_total': '55.355'},
                       [Line('SKU00001', 'One', '2', '10', '0', '10', '18.45'),
                        Line('SKU00002', 'Two', '4', '10', '0', '10', '36.90')], '55.35')
@@ -52,6 +66,43 @@ def preview_inputs(commercial_html):
               'item_names': {'SKU00001': 'Product One', 'SKU00002': 'Product Two'},
               'discount_name': 'disc', 'advance_tax_name': 'adv-tax'}
     return Invoice(source, details), parse_commercial(commercial_html), qb, kwargs
+
+
+def test_advance_tax_can_be_absent_without_requiring_a_qb_item(preview_inputs, commercial_without_advance_tax):
+    from salesflo_qb.posting import prepare_post
+    import xml.etree.ElementTree as ET
+    invoice, _, qb, kwargs = copy.deepcopy(preview_inputs)
+    commercial = parse_commercial(commercial_without_advance_tax)
+    assert commercial['advance_tax']['column'] is None
+    assert 'non atl 2.50%' not in commercial['totals']
+    invoice.source.amount_raw = invoice.details.metadata['_total'] = invoice.details.footer_total_raw = '54.00'
+    invoice.details.lines[0].total_raw = '18.00'
+    invoice.details.lines[1].total_raw = '36.00'
+    qb['items'] = [item for item in qb['items'] if item['FullName'] != 'adv-tax']
+    kwargs['advance_tax_name'] = None
+    report = build_preview(invoice, commercial, qb, **kwargs)
+    assert report['calculated_total'] == '54.00'
+    assert [line['kind'] for line in report['lines']] == ['product', 'product', 'discount']
+    assert report['advance_tax']['amount'] == '0'
+    assert not any(issue['code'] == 'advance_tax_rate_difference' for issue in report['issues'])
+    report['source_invoice'] = invoice.to_dict()
+    report['quickbooks_preferences'] = {'AccountingPreferences': {'IsUsingAuditTrail': 'true'}}
+    packet = prepare_post(report, '54.00')
+    assert len(ET.fromstring(packet['invoice_add']).findall('.//InvoiceLineAdd')) == 3
+    # Removing the tax column must not hide an unreconciled total.
+    commercial['totals']['net amount'] = '55.35'
+    report = build_preview(invoice, commercial, qb, **kwargs)
+    report['source_invoice'] = invoice.to_dict()
+    report['quickbooks_preferences'] = {'AccountingPreferences': {'IsUsingAuditTrail': 'true'}}
+    with pytest.raises(DataError):
+        prepare_post(report, '54.00')
+
+
+def test_taxed_invoice_still_requires_advance_tax_mapping(preview_inputs):
+    invoice, commercial, qb, kwargs = copy.deepcopy(preview_inputs)
+    kwargs['advance_tax_name'] = None
+    with pytest.raises(DataError, match='advance-tax item'):
+        build_preview(invoice, commercial, qb, **kwargs)
 
 
 def test_parse_precise_footer_and_promotion_breakdown(commercial_html):
@@ -114,6 +165,7 @@ def test_explicit_mapping_pairs_do_not_allow_duplicates():
 
 def test_discovery_limits_and_ambiguity(list_text):
     base = json.loads(list_text)['rows'][0]
+    base['cell'][11] = 'Serviced'
     def page(rows, total=1, records=None):
         return json.dumps({'page': '1', 'total': total, 'records': len(rows) if records is None else records, 'rows': rows})
     class Client:
@@ -151,7 +203,7 @@ def test_live_cli_uses_both_views_and_does_not_open_database(
     listing['rows'] = listing['rows'][:1]
     cells = listing['rows'][0]['cell']
     listing['rows'][0]['id'] = cells[0] = '123'
-    cells[2], cells[5], cells[6], cells[10] = 'INV-TEST', 'Synthetic Store', 'NTEST', '55.355'
+    cells[2], cells[5], cells[6], cells[10], cells[11] = 'INV-TEST', 'Synthetic Store', 'NTEST', '55.355', 'Serviced'
     listing_text = json.dumps(listing)
     meta = ''.join(f'<div><span class="FieldTitle">{label}</span><span class="FieldValue">{value}</span></div>'
                    for label, value in [('Invoice Number:', 'INV-TEST'), ('Store Name:', 'Synthetic Store'),
@@ -267,15 +319,17 @@ def test_manual_duplicate_blocks_creation(posting_report, store):
         post_once(posting_report, packet, store, writer=lambda p: pytest.fail('Created a duplicate'))
 
 
-@pytest.mark.parametrize('case', ['amount', 'tax', 'rounding', 'inventory', 'closed'])
+@pytest.mark.parametrize('case', ['amount', 'tax', 'rounding', 'NonInventory', 'InventoryAssembly', 'OtherCharge', 'Closed', 'Open', 'Cancelled', 'Draft'])
 def test_posting_gates_are_enforced(posting_report, case):
     from salesflo_qb.posting import prepare_post
     expected = '55.35'
     if case == 'amount': expected = '55.36'
     if case == 'tax': posting_report['quickbooks_preferences']['SalesTaxPreferences'] = {}
     if case == 'rounding': posting_report['commercial_report']['totals']['net amount'] = '55.40'
-    if case == 'inventory': posting_report['lines'][0]['quickbooks_item']['type'] = 'Inventory'
-    if case == 'closed': posting_report['source_invoice']['source']['status'] = 'Closed'
+    if case in ('NonInventory', 'InventoryAssembly', 'OtherCharge'):
+        posting_report['lines'][0]['quickbooks_item']['type'] = case
+    if case in ('Closed', 'Open', 'Cancelled', 'Draft'):
+        posting_report['source_invoice']['source']['status'] = case
     with pytest.raises(DataError): prepare_post(posting_report, expected)
 
 
