@@ -17,8 +17,34 @@ One installation supports multiple saved businesses. In the desktop screen, use
 company-file path. Connect QuickBooks and sign into Salesflo for that business.
 Use the **Business** dropdown to switch. Switching clears the current preview and
 selection; connect to the selected business's QuickBooks company and fetch again.
-All businesses use customer-wise invoices. Loadform aggregation and automatic
-customer/item creation are not included.
+All businesses use customer-wise invoices. Loadform aggregation is not included.
+
+**Add business** includes a distribution margin percentage. After fetching, select
+an invoice and choose **Create missing…** beside **Match customer / items…** to
+create and map its missing customer and inventory SKUs. Manual matching remains
+available. Existing mappings are always reused, including mappings whose target
+is missing/inactive (these require manual review, never automatic recreation).
+New customers use the Salesflo name and customer ID and start with zero opening
+balance. Long names are shortened to QuickBooks' limit with an ID suffix; the
+source ID is also stored in AccountNumber. New inventory item names are the SKU
+codes, with the source product descriptions on their sales/purchase details.
+
+New SKU sales prices use the invoice's tax-exclusive TP per piece, cross-checked
+against the invoice detail view. Purchase cost is TP × (1 − margin / 100), rounded
+to two decimals: Rs120 at 11% gives Rs106.80. This reads invoice prices, not a full
+current product/customer master. Carton quantities and unverified conversions
+block automatic creation. Choose an existing active Inventory Part without a
+unit conversion set to copy its income, COGS, inventory asset accounts and sales
+tax code. Stock quantities and opening inventory values are not imported.
+
+The creation dialog also lets existing businesses save their margin. Creation is
+limited to the focused invoice and does not post it. Discount/advance-tax items
+still require manual matching. Each confirmed ID is saved immediately; reruns
+skip saved mappings. The SDK bridge checks the company and queries an exact name
+before adding; an existing record is reused only if its requested fields agree,
+otherwise manual matching is required. No existing records are modified. This
+separate SDK application is named **Salesflo QuickBooks Catalog Creator** and
+needs QuickBooks write authorization when the user runs creation.
 
 Advance tax is read from each invoice report. Reports without an advance-tax
 column do not require an advance-tax mapping or create a QuickBooks tax line.
@@ -181,7 +207,8 @@ thread, so the window remains responsive while invoices are fetched/imported.
    distributor, kind and source code. ListIDs are stored in AppData's `review.sqlite3`;
    renamed QuickBooks records still resolve by ID. Mappings from the old CSV
    workflow can also be imported into that database using the same `QB:` company
-   key. No fuzzy matches or automatic customer/item creation occur.
+   key. No fuzzy matches occur; missing records can optionally be created with
+   **Create missing…** as described above.
 5. Review product lines, discount, advance tax and total differences in the detail
    pane. **Ready** bills are selected by default. Click checkboxes, **Select all
    ready**, or **Deselect all**. Already imported/blocked bills cannot be selected.

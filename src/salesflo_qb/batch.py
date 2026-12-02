@@ -285,6 +285,17 @@ class BatchService:
                                        row.source.distributor, kind, code, list_id)
         return self.refresh()
 
+    def create_missing_records(self, row, margin, template_id, *, creator=None):
+        from .quickbooks.catalog import create_missing, desktop_create
+        if row not in self.rows:
+            raise DataError('Choose an invoice from the current fetch.')
+        self.connect()
+        with self.store(self.review_db) as store:
+            create_missing([row], self.qb, store, self.company_file, margin, template_id,
+                           writer=creator or desktop_create)
+        self.connect()
+        return self.refresh()
+
     def import_selected(self, selected, progress=lambda message: None, stop=None):
         self.check_business()
         if not selected or len({r.source.key for r in selected}) != len(selected):

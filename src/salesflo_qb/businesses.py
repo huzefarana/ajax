@@ -46,7 +46,9 @@ class Businesses:
                              ('legacy', 'Existing business', config.origin, settings.get('company_file', ''),
                               str(config_file), now(), now()))
 
-    def create(self, name, subdomain, company_file=''):
+    def create(self, name, subdomain, company_file='', distribution_margin_percent='0'):
+        from .quickbooks.catalog import margin_value
+        margin = str(margin_value(distribution_margin_percent))
         name = name.strip()
         if not name: raise DataError('Enter a business name.')
         origin = salesflo_origin(subdomain)
@@ -57,7 +59,7 @@ class Businesses:
                 raise DataError('A business with this name already exists.')
             config_file.parent.mkdir(parents=True, exist_ok=True)
             config_file.write_text(json.dumps({'origin': origin, 'list_method': 'POST', 'detail_method': 'GET',
-                                              'cookies': {}, 'headers': {},
+                                              'cookies': {}, 'headers': {}, 'distribution_margin_percent': margin,
                                               'browser_profile_id': uuid.uuid4().hex[:24]}, indent=2), encoding='utf-8')
             with store.db:
                 store.db.execute('INSERT INTO businesses VALUES (?,?,?,?,?,?,?)',

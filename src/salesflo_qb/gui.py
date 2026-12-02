@@ -146,6 +146,7 @@ class App:
         self.button(toolbar, 'Select all ready', lambda: self.select_all(True)).pack(side='left')
         self.button(toolbar, 'Deselect all', lambda: self.select_all(False)).pack(side='left', padx=6)
         self.button(toolbar, 'Match customer / items…', self.map_current).pack(side='left')
+        self.button(toolbar, 'Create missing…', self.create_missing).pack(side='left', padx=6)
         ttk.Label(toolbar, text='Click a row to see details. Click its checkbox to select.', foreground='#59677a').pack(side='right')
         table = ttk.Frame(body)
         table.grid(row=5, column=0, sticky='nsew')
@@ -243,19 +244,71 @@ class App:
         frame = ttk.Frame(window, padding=20)
         frame.pack(fill='both', expand=True)
         name, subdomain, company = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        for index, (label, variable) in enumerate((('Business name', name), ('Salesflo subdomain', subdomain), ('QuickBooks file (optional)', company))):
+        margin = tk.StringVar(value='0')
+        for index, (label, variable) in enumerate((('Business name', name), ('Salesflo subdomain', subdomain), ('QuickBooks file (optional)', company), ('Distribution margin (%)', margin))):
             ttk.Label(frame, text=label).grid(row=index, column=0, sticky='w', padx=(0, 12), pady=8)
             ttk.Entry(frame, textvariable=variable, width=40).grid(row=index, column=1, sticky='ew', pady=8)
-        ttk.Label(frame, text='For santex.salesflo.com, enter santex. Each business imports customer-wise sales.').grid(row=3, column=0, columnspan=2, pady=10)
+        ttk.Label(frame, text='For santex.salesflo.com, enter santex. Purchase cost = TP less margin %.').grid(row=4, column=0, columnspan=2, pady=10)
         def save():
             try:
-                business = self.businesses.create(name.get(), subdomain.get(), company.get())
+                business = self.businesses.create(name.get(), subdomain.get(), company.get(), margin.get())
                 self.switch_business(business_id=business['business_id'])
             except (DataError, OSError) as error:
                 messagebox.showerror('Business could not be saved', str(error), parent=window)
                 return
             window.destroy()
-        ttk.Button(frame, text='Save business', command=save, style='Accent.TButton').grid(row=4, column=1, sticky='e')
+        ttk.Button(frame, text='Save business', command=save, style='Accent.TButton').grid(row=5, column=1, sticky='e')
+
+    def create_missing(self):
+        if self.busy or not self.connection_current(): return
+        row = self.focused_row()
+        if row is None or row.invoice is None or row.commercial is None:
+            messagebox.showinfo('Choose an invoice', 'Select a complete fetched invoice first.', parent=self.root)
+            return
+        window = tk.Toplevel(self.root)
+        window.title('Create missing customers and SKUs')
+        window.transient(self.root)
+        window.grab_set()
+        frame = ttk.Frame(window, padding=20)
+        frame.pack(fill='both', expand=True)
+        ttk.Label(frame, text='Create missing records for ' + row.source.invoice_number,
+                  font=('Segoe UI', 13, 'bold')).pack(anchor='w')
+        ttk.Label(frame, text='Saved mappings are reused. New customers start at zero balance. New SKUs use Salesflo TP and TP less the distribution margin as purchase cost. Discount and tax items are matched manually.', wraplength=580).pack(anchor='w', pady=10)
+        config_path = Path(self.config_file.get())
+        try:
+            settings = json.loads(config_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            window.destroy()
+            messagebox.showerror('Business settings', 'Cannot read this business configuration.', parent=self.root)
+            return
+        margin = tk.StringVar(value=str(settings.get('distribution_margin_percent', '0')))
+        ttk.Label(frame, text='Distribution margin (%)').pack(anchor='w')
+        ttk.Entry(frame, textvariable=margin, width=15).pack(anchor='w', pady=(0, 10))
+        templates = {item['FullName']: item['ListID'] for item in self.service.qb['items']
+                     if item.get('type') == 'Inventory' and item.get('IsActive') == 'true'}
+        template = tk.StringVar()
+        ttk.Label(frame, text='Copy accounts from this Inventory Part item (required for new SKUs)').pack(anchor='w')
+        ttk.Combobox(frame, values=sorted(templates), textvariable=template, state='readonly', width=65).pack(fill='x', pady=(0, 12))
+        def create():
+            from .quickbooks.catalog import margin_value
+            try:
+                value = str(margin_value(margin.get()))
+                current = json.loads(config_path.read_text(encoding='utf-8'))
+                current['distribution_margin_percent'] = value
+                temporary = config_path.with_suffix('.catalog.tmp')
+                temporary.write_text(json.dumps(current, indent=2), encoding='utf-8')
+                temporary.replace(config_path)
+            except (DataError, OSError, ValueError) as error:
+                messagebox.showerror('Cannot create records', str(error), parent=window)
+                return
+            template_id = templates.get(template.get())
+            window.destroy()
+            def done(rows):
+                self.rows = rows
+                self.status.set('Missing records mapped. Review matches and invoice details before importing.')
+            self.work(lambda: self.service.create_missing_records(row, value, template_id), done)
+        ttk.Button(frame, text='Create missing and save mappings', command=create, style='Accent.TButton').pack(side='right')
+        ttk.Button(frame, text='Cancel', command=window.destroy).pack(side='right', padx=8)
 
     def check_business_config(self):
         if not self.business_id:
