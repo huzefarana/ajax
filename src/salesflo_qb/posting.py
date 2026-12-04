@@ -18,7 +18,7 @@ from .quickbooks.inspect import query_xml
 from .quickbooks.transactions import invoice_add_xml, parse_invoice
 from .salesflo.commercial import COMPACT_TEMPLATE, advance_tax_info, printed_total_matches, report_decimal
 
-SUPPORTED_PRODUCT_TYPES = frozenset(('Service', 'Inventory'))
+SUPPORTED_PRODUCT_TYPES = frozenset(('Service', 'Inventory', 'NonInventory'))
 
 
 def company_key(path):
@@ -73,7 +73,7 @@ def prepare_post(preview, expected_total):
     if invoice.source.status.casefold() != 'serviced':
         raise DataError('Only Serviced Salesflo invoices can be imported')
     if any(r['kind'] == 'product' and r['quickbooks_item']['type'] not in SUPPORTED_PRODUCT_TYPES for r in preview['lines']):
-        raise DataError('Product items must be Service or Inventory Part items')
+        raise DataError('Product items must be Service, Inventory Part or Non-inventory Part items')
     preferences = preview.get('quickbooks_preferences')
     if not preferences or 'SalesTaxPreferences' in preferences:
         raise DataError('This first posting test requires verified sales-tax-disabled QuickBooks preferences')

@@ -11,16 +11,22 @@ import xml.etree.ElementTree as ET
 from ..domain import DataError
 
 
-def query_xml(kind: str, names: list[str] | None = None) -> str:
+def query_xml(kind: str, names: list[str] | None = None, *, invoice_ids=None, invoice_lines=True) -> str:
     if kind not in ("Company", "Customer", "Item", "Invoice", "Preferences"):
         raise DataError("Only supported read-only queries are allowed")
     root = ET.Element("QBXML")
     messages = ET.SubElement(root, "QBXMLMsgsRq", onError="stopOnError")
     query = ET.SubElement(messages, kind + "QueryRq", requestID=kind)
     if kind == "Invoice":
-        query.set("iterator", "Start")
-        ET.SubElement(query, "MaxReturned").text = "100"
-        ET.SubElement(query, "IncludeLineItems").text = "true"
+        if invoice_ids is not None:
+            if not invoice_ids or any(not value for value in invoice_ids):
+                raise DataError('Invoice IDs cannot be empty')
+            for value in invoice_ids:
+                ET.SubElement(query, 'TxnID').text = value
+        else:
+            query.set("iterator", "Start")
+            ET.SubElement(query, "MaxReturned").text = "100"
+        ET.SubElement(query, "IncludeLineItems").text = "true" if invoice_lines else "false"
     elif kind not in ("Company", "Preferences"):
         if names:
             for name in names:
@@ -52,12 +58,12 @@ def _response(xml: str, kind: str) -> ET.Element:
     return response
 
 
-def parse_inspection(payload: dict, customer_names=None, item_names=None) -> dict:
+def parse_inspection(payload: dict, customer_names=None, item_names=None, *, include_lists=True) -> dict:
     result = {"read_only": True, "imported": False,
               "company_file": payload["company_file"],
               "qbxml_version": "6.0", "supported_versions": payload["versions"],
               "company": {}, "customers": [], "items": []}
-    for kind in ("Company", "Customer", "Item"):
+    for kind in (("Company", "Customer", "Item") if include_lists else ("Company",)):
         pages = payload["responses"][kind]
         if not pages:
             raise DataError(f"Missing QuickBooks {kind} response")
@@ -119,15 +125,29 @@ def _missing(names, records):
     return [name for name in names or [] if name.casefold() not in found]
 
 
-def inspect_quickbooks(customer_names=None, item_names=None, *, include_invoices=False, include_preferences=False) -> dict:
+def inspect_quickbooks(customer_names=None, item_names=None, *, include_invoices=False, include_preferences=False,
+                      include_lists=True, invoice_ids=None, invoice_lines=True, transport=None,
+                      expected_company='') -> dict:
     if os.name != "nt":
         raise DataError("QuickBooks Desktop inspection requires Windows")
-    requests = {kind: query_xml(kind, names) for kind, names in
-                (("Company", None), ("Customer", customer_names), ("Item", item_names))}
+    requests = {'Company': query_xml('Company')}
+    if include_lists:
+        requests.update({kind: query_xml(kind, names) for kind, names in
+                         (("Customer", customer_names), ("Item", item_names))})
     if include_invoices:
-        requests["Invoice"] = query_xml("Invoice")
+        requests["Invoice"] = query_xml("Invoice", invoice_ids=invoice_ids, invoice_lines=invoice_lines)
     if include_preferences:
         requests["Preferences"] = query_xml("Preferences")
+    if transport is not None:
+        try:
+            payload = transport(requests, expected_company)
+            if 'hresult' in payload:
+                _connection_error(payload)
+            return parse_inspection(payload, customer_names, item_names, include_lists=include_lists)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            if isinstance(exc, DataError):
+                raise
+            raise DataError('Invalid QuickBooks inspection output') from exc
     windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     # QuickBooks 2018 registers a 32-bit in-process request processor. Launch
     # the matching host even when this project's Python is 64-bit.
@@ -153,20 +173,24 @@ def inspect_quickbooks(customer_names=None, item_names=None, *, include_invoices
             code = failure.get("hresult", "unknown")
         except (ValueError, AttributeError):
             stage, code = "PowerShell startup", "unknown"
-        if stage == "BeginSession" and code == "80040420":
-            raise DataError("QuickBooks did not authorize read-only inspection (80040420). "
-                            "Log in as the QuickBooks company administrator and check "
-                            "Edit > Preferences > Integrated Applications > Company Preferences "
-                            "for Salesflo QuickBooks Read Only Inspector, then rerun qb-inspect")
-        # Do not echo COM exception bodies or captured business data.
-        raise DataError(f"QuickBooks connection/query failed at {stage} (HRESULT {code}). "
-                        "Open the test company as administrator, "
-                        "approve read-only access for Salesflo QuickBooks Read Only Inspector, "
-                        "and check SDK registration and Windows permissions. No invoices were written")
+        _connection_error({'stage': stage, 'hresult': code})
     try:
         payload = json.loads(completed.stdout)
-        return parse_inspection(payload, customer_names, item_names)
+        return parse_inspection(payload, customer_names, item_names, include_lists=include_lists)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         if isinstance(exc, DataError):
             raise
         raise DataError("Invalid QuickBooks inspection output") from exc
+
+
+def _connection_error(failure):
+    stage, code = failure.get('stage', 'unknown'), failure.get('hresult', 'unknown')
+    if stage == 'BeginSession' and code == '80040420':
+        raise DataError('QuickBooks did not authorize read-only inspection (80040420). '
+                        'Log in as the QuickBooks company administrator and check '
+                        'Edit > Preferences > Integrated Applications > Company Preferences '
+                        'for Salesflo QuickBooks Read Only Inspector.')
+    if stage == 'company verification':
+        raise DataError('The open QuickBooks company differs from the selected company. Open the correct company first.')
+    raise DataError(f'QuickBooks connection/query failed at {stage} (HRESULT {code}). '
+                    'Check the open company and QuickBooks authorization, then reconnect. No invoices were written.')

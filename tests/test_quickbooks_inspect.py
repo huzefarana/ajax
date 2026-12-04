@@ -126,3 +126,32 @@ def test_authorization_denial_has_actionable_error(monkeypatch):
         returncode=2, stdout=json.dumps({'stage': 'BeginSession', 'hresult': '80040420'})))
     with pytest.raises(DataError, match='Integrated Applications'):
         inspect.inspect_quickbooks()
+
+
+def test_identity_only_transport_does_not_request_lists_or_invoices(monkeypatch):
+    from salesflo_qb.quickbooks import inspect
+    monkeypatch.setattr(inspect.os, 'name', 'nt')
+    from salesflo_qb.quickbooks.inspect import inspect_quickbooks
+    calls = []
+    def transport(requests, expected):
+        calls.append((requests, expected))
+        data = payload()
+        data['responses'] = {'Company': data['responses']['Company']}
+        return data
+    report = inspect_quickbooks(include_lists=False, transport=transport, expected_company=r'C:\Test\Sandbox.qbw')
+    assert set(calls[0][0]) == {'Company'}
+    assert calls[0][1] == r'C:\Test\Sandbox.qbw'
+    assert report['company']['CompanyName'] == 'Sandbox'
+    assert report['customers'] == [] and report['items'] == []
+
+
+def test_invoice_headers_and_targeted_line_queries():
+    header = ET.fromstring(query_xml('Invoice', invoice_lines=False)).find('.//InvoiceQueryRq')
+    assert header.findtext('IncludeLineItems') == 'false'
+    assert header.get('iterator') == 'Start'
+    detail = ET.fromstring(query_xml('Invoice', invoice_ids=['TXN<&', 'TXN2'])).find('.//InvoiceQueryRq')
+    assert [node.text for node in detail.findall('TxnID')] == ['TXN<&', 'TXN2']
+    assert detail.findtext('IncludeLineItems') == 'true'
+    assert detail.get('iterator') is None and detail.find('MaxReturned') is None
+    with pytest.raises(DataError):
+        query_xml('Invoice', invoice_ids=[])

@@ -68,6 +68,165 @@ def save_matches(service, row):
     return service.save_mappings(row,values)
 
 
+def track_quickbooks_reads(service):
+    reads, inspector = [], service.inspector
+    def inspect(**kwargs):
+        reads.append(kwargs)
+        qb = inspector(**kwargs)
+        if not kwargs.get('include_lists', True):
+            qb.update(customers=[], items=[])
+        if not kwargs.get('include_invoices'):
+            qb.pop('invoices', None)
+        else:
+            if kwargs.get('invoice_ids') is not None:
+                qb['invoices'] = [r for r in qb['invoices'] if r['txn_id'] in kwargs['invoice_ids']]
+            if not kwargs.get('invoice_lines', True):
+                for record in qb['invoices']: record['lines'] = []
+        return qb
+    service.inspector = inspect
+    return reads
+
+
+def test_connect_is_identity_only_and_fetch_reuses_catalog_until_expiry(batch_setup, monkeypatch):
+    service, state = batch_setup
+    reads = track_quickbooks_reads(service)
+    clock = [1000]
+    monkeypatch.setattr('salesflo_qb.batch.monotonic', lambda: clock[0])
+    service.connect()
+    assert reads == [{'include_lists': False, 'expected_company': service.company_file}]
+    assert service.qb['items'] == [] and 'invoices' not in service.qb
+    reads.clear()
+    day = date(2026,11,24)
+    service.fetch(day, day)
+    assert reads[-1]['include_lists'] and not reads[-1]['invoice_lines']
+    service.fetch(day, day)
+    assert not reads[-1]['include_lists'] and not reads[-1]['invoice_lines']
+    assert service.qb['items'] and service.qb['customers']
+    clock[0] += 301
+    service.fetch(day, day)
+    assert reads[-1]['include_lists']
+    assert not state['writes']
+
+
+def test_duplicate_headers_load_only_candidate_lines_including_after_mapping(batch_setup):
+    service, state = batch_setup
+    reads = track_quickbooks_reads(service)
+    day = date(2026,11,24)
+    row = service.fetch(day, day)[0]
+    save_matches(service, row)
+    service.import_selected([row])
+    assert row.status == 'Imported'
+    existing = state['qb']['invoices'][0]
+    unrelated = copy.deepcopy(existing)
+    unrelated.update(txn_id='UNRELATED', memo='', source_reference='', ref_number='unrelated', customer_id='OTHER')
+    state['qb']['invoices'].append(unrelated)
+    # Remove mappings so the initial fetch cannot resolve a candidate yet.
+    with service.store(service.review_db) as store:
+        with store.db: store.db.execute('DELETE FROM mappings')
+    reads.clear()
+    row = service.fetch(day, day)[0]
+    assert row.status == 'Needs mapping'
+    assert not any(read.get('invoice_ids') for read in reads)
+    save_matches(service, row)
+    assert row.status == 'Already imported'
+    assert reads[-1]['invoice_ids'] == [existing['txn_id']]
+    assert not reads[-1]['include_lists']
+    assert len(state['writes']) == 1
+
+
+def test_import_rechecks_items_even_when_fetch_catalog_is_cached(batch_setup):
+    service, state = batch_setup
+    reads = track_quickbooks_reads(service)
+    day = date(2026,11,24)
+    row = service.fetch(day, day)[0]
+    save_matches(service, row)
+    state['qb']['items'][0]['IsActive'] = 'false'
+    row = service.fetch(day, day)[0]
+    assert row.status == 'Ready'  # The short-lived preview catalog is cached.
+    assert not reads[-1]['include_lists']
+    service.import_selected([row])
+    assert row.status == 'Failed' and 'inactive' in row.reason
+    assert reads[-1].get('include_lists', True)
+    assert not state['writes']
+
+
+def test_company_change_invalidates_reader_and_catalog(batch_setup):
+    service, state = batch_setup
+    day = date(2026,11,24)
+    service.fetch(day, day)
+    assert service._catalog
+    state['qb']['company_file'] = r'C:\Other.qbw'
+    with pytest.raises(DataError, match='differs'):
+        service.fetch(day, day)
+    assert service.qb is None and service._catalog is None
+    assert not state['writes']
+
+
+def test_empty_salesflo_fetch_skips_catalog_and_invoice_queries(batch_setup):
+    service, state = batch_setup
+    reads = track_quickbooks_reads(service)
+    assert service.fetch(date(2025,1,1), date(2025,1,1)) == []
+    assert reads == [{'include_lists': False, 'expected_company': service.company_file}]
+    assert not state['writes']
+
+
+def test_disappearing_candidate_stops_review_instead_of_ignoring_duplicate(batch_setup):
+    service, state = batch_setup
+    day = date(2026,11,24)
+    row = service.fetch(day, day)[0]
+    save_matches(service, row)
+    service.import_selected([row])
+    assert len(state['writes']) == 1
+    inspector = service.inspector
+    def disappearing(**kwargs):
+        qb = inspector(**kwargs)
+        if kwargs.get('invoice_ids'): qb['invoices'] = []
+        return qb
+    service.inspector = disappearing
+    with pytest.raises(DataError, match='invoices changed'):
+        service.fetch(day, day)
+    assert service.qb is None and service._catalog is None
+    assert len(state['writes']) == 1
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_gui_automatically_checks_saved_company_without_error_popup(tmp_path, monkeypatch, fails):
+    tk = pytest.importorskip('tkinter')
+    from salesflo_qb import gui
+    try: root = tk.Tk()
+    except tk.TclError: pytest.skip('Tk display unavailable')
+    root.withdraw()
+    services = []
+    class Service:
+        def __init__(self, config, company, **kwargs):
+            self.company_file, self.rows, self.qb, self.closed = company, [], None, False
+            services.append(self)
+        def connect(self):
+            if fails: raise DataError('QuickBooks unavailable; reconnect when ready.')
+            self.qb = {'company_file': self.company_file, 'company': {'CompanyName': 'Saved Company'}}
+            return self.qb
+        def close(self): self.closed = True
+    class Worker:
+        def __init__(self, target, **kwargs): self.target = target
+        def start(self): self.target()
+    monkeypatch.setattr(gui, 'Thread', Worker)
+    monkeypatch.setattr(gui.messagebox, 'showerror', lambda *a, **k: pytest.fail('Automatic connection showed a modal'))
+    try:
+        app = gui.App(root, service_factory=Service, settings_path=tmp_path/'settings.json')
+        business = app.businesses.create('Saved', 'saved', r'C:\Saved.qbw')
+        app.switch_business(business_id=business['business_id'])
+        root.update_idletasks()  # Runs the startup callback scheduled by App.
+        app.poll()
+        assert len(services) == 1 and not app.busy
+        assert app.quickbooks_badge.connection_state == ('error' if fails else 'connected')
+        assert not app.automatic_connection
+        app.close_service()
+        assert services[0].closed
+    finally:
+        for timer in root.tk.call('after', 'info'): root.after_cancel(timer)
+        root.destroy()
+
+
 def test_no_advance_tax_skips_mapping_and_imports_without_tax_line(batch_setup, commercial_without_advance_tax, monkeypatch):
     service, state = batch_setup
     for source in state['rows']:
@@ -171,7 +330,7 @@ def test_gui_fetch_button_cancels_then_allows_a_new_fetch(batch_setup, tmp_path,
         service, state = batch_setup
         app = gui.App(root, settings_path=tmp_path/'settings.json')
         app.service = service
-        monkeypatch.setattr(app, 'connection_current', lambda: True)
+        monkeypatch.setattr(app, 'connection_current', lambda **kwargs: True)
         monkeypatch.setattr(gui.messagebox, 'showerror', lambda *a, **k: pytest.fail('Cancellation showed an error'))
         workers = []
         class Worker:
@@ -223,7 +382,8 @@ def test_saved_ids_survive_rename_and_are_company_scoped(batch_setup):
     assert not state['writes']
 
 
-@pytest.mark.parametrize('product_types', [('Inventory', 'Inventory'), ('Inventory', 'Service')])
+@pytest.mark.parametrize('product_types', [('Inventory', 'Inventory'), ('Inventory', 'Service'),
+                                         ('NonInventory', 'NonInventory'), ('NonInventory', 'Inventory')])
 def test_inventory_parts_can_be_matched_imported_and_recognized_as_duplicates(batch_setup, product_types):
     service, state = batch_setup
     for item, kind, name in zip(state['qb']['items'], product_types,
@@ -231,18 +391,19 @@ def test_inventory_parts_can_be_matched_imported_and_recognized_as_duplicates(ba
         item.update(type=kind, FullName=name)
     state['qb']['items'].extend([
         {'FullName': 'Inactive inventory', 'ListID': 'INACTIVE', 'type': 'Inventory', 'IsActive': 'false'},
-        {'FullName': 'Unsupported product', 'ListID': 'NON-INVENTORY', 'type': 'NonInventory', 'IsActive': 'true'},
+        {'FullName': 'Unsupported product', 'ListID': 'OTHER-CHARGE', 'type': 'OtherCharge', 'IsActive': 'true'},
         {'FullName': 'Assembly', 'ListID': 'ASSEMBLY', 'type': 'InventoryAssembly', 'IsActive': 'true'}])
     row = service.fetch(date(2026,11,24), date(2026,11,24))[0]
     choices = service.mapping_choices(row)
+    noninventory_ids = {item['ListID'] for item in state['qb']['items'] if item['type'] == 'NonInventory'}
     for choice in choices:
         ids = {item['ListID'] for item in choice['records']}
         if choice['code'].startswith('SKU'):
             assert ids == {'FAKE-Product One', 'FAKE-Product Two'}
         elif choice['code'] == DISCOUNT:
-            assert ids == {'FAKE-disc'}
+            assert ids == {'FAKE-disc'} | noninventory_ids
         elif choice['code'] == ADVANCE_TAX:
-            assert ids == {'FAKE-adv-tax'}
+            assert ids == {'FAKE-adv-tax', 'OTHER-CHARGE'} | noninventory_ids
     ids = {'SKU00001': 'FAKE-Product One', 'SKU00002': 'FAKE-Product Two',
            DISCOUNT: 'FAKE-disc', ADVANCE_TAX: 'FAKE-adv-tax', 'NTEST': 'FAKE-Synthetic Store'}
     service.save_mappings(row, {(choice['kind'], choice['code']): ids[choice['code']] for choice in choices})
@@ -255,6 +416,34 @@ def test_inventory_parts_can_be_matched_imported_and_recognized_as_duplicates(ba
     assert product.findtext('ItemRef/ListID') == 'FAKE-Product One'
     assert product.findtext('Quantity') == '2' and product.findtext('Rate') == '10'
     assert product.findtext('Amount') == '20'
+    assert service.fetch(date(2026,11,24), date(2026,11,24))[0].status == 'Already imported'
+    assert len(state['writes']) == 1
+
+
+@pytest.mark.parametrize('discount_type,tax_type', [
+    ('NonInventory', 'OtherCharge'), ('Discount', 'NonInventory'), ('NonInventory', 'NonInventory'),
+])
+def test_noninventory_adjustments_can_be_mapped_and_imported(batch_setup, discount_type, tax_type):
+    service, state = batch_setup
+    for item in state['qb']['items']:
+        if item['FullName'] == 'disc': item['type'] = discount_type
+        if item['FullName'] == 'adv-tax': item['type'] = tax_type
+    state['qb']['items'].append({
+        'FullName': 'Inactive adjustment', 'ListID': 'INACTIVE-ADJUSTMENT',
+        'type': 'NonInventory', 'IsActive': 'false',
+    })
+    row = service.fetch(date(2026,11,24), date(2026,11,24))[0]
+    for choice in service.mapping_choices(row):
+        assert 'INACTIVE-ADJUSTMENT' not in {item['ListID'] for item in choice['records']}
+    save_matches(service, row)
+    assert row.status == 'Ready'
+    service.import_selected([row])
+    assert row.status == 'Imported' and row.result['verified']
+    lines = ET.fromstring(state['writes'][0]['invoice_add']).findall('.//InvoiceLineAdd')
+    for line, kind, amount in zip(lines[-2:], (discount_type, tax_type), ('-6.00', '1.35')):
+        assert line.findtext('Rate') == amount
+        assert line.findtext('Amount') == amount
+        assert line.findtext('Quantity') == ('1' if kind == 'NonInventory' else None)
     assert service.fetch(date(2026,11,24), date(2026,11,24))[0].status == 'Already imported'
     assert len(state['writes']) == 1
 

@@ -11,6 +11,9 @@ from .salesflo.commercial import (COMPACT_TEMPLATE, advance_tax_info, parse_comm
 from .salesflo.commercial_sap import SAP_TEMPLATE
 from .salesflo.parsers import parse_details, parse_list
 
+SUPPORTED_DISCOUNT_TYPES = frozenset(('Discount', 'NonInventory'))
+SUPPORTED_ADVANCE_TAX_TYPES = frozenset(('OtherCharge', 'NonInventory'))
+
 
 def parse_item_names(values):
     result = {}
@@ -106,8 +109,10 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
     if tax_column is not None and not advance_tax_name:
         raise DataError('Choose an advance-tax item when the source invoice includes advance tax')
     advance = _select(qb["items"], advance_tax_name) if tax_column is not None else None
-    if discount.get("type") != "Discount" or (advance is not None and advance.get("type") != "OtherCharge"):
-        raise DataError("Preview requires a Discount item and an OtherCharge advance-tax item")
+    if (discount.get("type") not in SUPPORTED_DISCOUNT_TYPES
+            or (advance is not None and advance.get("type") not in SUPPORTED_ADVANCE_TAX_TYPES)):
+        raise DataError("Discount must be a Discount or Non-inventory Part item; "
+                        "advance tax must be an OtherCharge or Non-inventory Part item")
     issues = []
 
     def issue(code, message):

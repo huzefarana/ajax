@@ -67,6 +67,8 @@ def invoice_add_xml(preview, posting_date):
         else:
             if line['kind'] == 'advance_tax' and line.get('category'):
                 ET.SubElement(node, 'Desc').text = 'Advance tax (' + line['category'] + ' ' + line['rate_percent'] + '%)'
+            if line['quickbooks_item']['type'] == 'NonInventory':
+                ET.SubElement(node, 'Quantity').text = '1'
             ET.SubElement(node, 'Rate').text = line['amount']
         ET.SubElement(node, 'Amount').text = line['amount']
     return '<?xml version="1.0"?><?qbxml version="6.0"?>' + ET.tostring(root, encoding='unicode'), memo

@@ -56,6 +56,7 @@ class App:
         self.queue, self.stop = Queue(), Event()
         self.operation = None
         self.connection_task = None
+        self.automatic_connection = False
         root.title('Salesflo → QuickBooks | Invoice Import')
         root.geometry('1240x900')
         root.minsize(1050, 820)
@@ -190,6 +191,7 @@ class App:
         self.company_file.trace_add('write', lambda *args: self.connection_path_changed('quickbooks'))
         self.config_file.trace_add('write', lambda *args: self.connection_path_changed('salesflo'))
         root.after(100, self.poll)
+        root.after_idle(self.auto_connect)
 
     def button(self, parent, text, callback, accent=False, compact=False):
         button = ttk.Button(parent, text=text, command=callback,
@@ -224,6 +226,7 @@ class App:
         self.business_name.set(business['name'])
         self.business_origin.set(business['origin'])
         self.business_combo.configure(values=[b['name'] for b in self.business_list])
+        self.close_service()
         self.service, self.rows, self.fetched_dates = None, [], None
         self.company_file.set(business['company_file'])
         self.config_file.set(business['config_file'])
@@ -234,6 +237,16 @@ class App:
         self.status.set('Business selected: ' + business['name'] + '. Connect QuickBooks, then fetch customer invoices.')
         self.save_settings()
         self.render()
+
+    def close_service(self):
+        close = getattr(self.service, 'close', None)
+        if close:
+            close()
+
+    def auto_connect(self):
+        if (not self.busy and self.service is None and self.business_id
+                and self.company_file.get().strip() and Path(self.config_file.get()).is_file()):
+            self.connect(automatic=True)
 
     def add_business(self):
         if self.busy: return
@@ -405,12 +418,14 @@ class App:
                         self.fetched_dates = None
                         for row in self.rows: row.selected = False
                     self.status.set(value)
-                    messagebox.showerror('Operation stopped', value, parent=self.root)
+                    if not self.automatic_connection:
+                        messagebox.showerror('Operation stopped', value, parent=self.root)
                 else:
                     try: callback(value)
                     except (DataError, OSError) as error:
                         self.status.set(str(error))
                         messagebox.showerror('Setup could not be saved', str(error), parent=self.root)
+                self.automatic_connection = False
                 self.render()
         except Empty:
             pass
@@ -454,14 +469,20 @@ class App:
             self.status.set('Salesflo browser session saved. Fetch invoices to check invoice access and review; no imports resumed automatically.')
         self.work(lambda: reconnect(config_file, stop=self.stop, progress=self.report_progress), done, reconnecting=True)
 
-    def connect(self):
+    def connect(self, *, automatic=False):
         if self.busy: return
+        self.automatic_connection = automatic
         try:
             self.check_business_config()
             self.save_settings()
+            self.close_service()
             self.service = self.service_factory(self.config_file.get(), self.company_file.get().strip(), business_id=self.business_id)
         except (DataError, OSError) as error:
-            messagebox.showerror('Check business setup', str(error), parent=self.root)
+            self.automatic_connection = False
+            if automatic:
+                self.status.set(str(error))
+            else:
+                messagebox.showerror('Check business setup', str(error), parent=self.root)
             return
         self.rows, self.fetched_dates = [], None
         self.quickbooks_badge.set_state('connecting')
@@ -473,9 +494,10 @@ class App:
             self.save_settings()
             self.status.set('Connected. Choose the Salesflo Invoice Date range, then Fetch invoices.')
         self.work(self.service.connect, done)
+        self.status.set('Checking saved QuickBooks company…' if automatic else 'Checking QuickBooks company…')
 
-    def connection_current(self):
-        if not self.service or not self.service.qb:
+    def connection_current(self, *, reconnect=False):
+        if not self.service or (not self.service.qb and not reconnect):
             messagebox.showinfo('Connect QuickBooks', 'Connect QuickBooks first.', parent=self.root)
             return False
         if (self.company_file.get().strip() != self.service.company_file
@@ -489,7 +511,7 @@ class App:
         if self.busy and self.connection_task == 'fetch':
             self.request_stop()
             return
-        if self.busy or not self.connection_current(): return
+        if self.busy or not self.connection_current(reconnect=True): return
         try:
             start, end = parse_date(self.start_date.get()), parse_date(self.end_date.get())
             if start > end: raise DataError('From must be on or before To.')
@@ -606,7 +628,7 @@ class App:
         frame = ttk.Frame(window, padding=20)
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='Choose existing QuickBooks records', font=('Segoe UI', 15, 'bold')).pack(anchor='w')
-        ttk.Label(frame, text='Review each match, then Save. Suggestions may come from previous successful imports. Product matches support Service and Inventory Part items. No customers or items are created.', wraplength=800).pack(anchor='w', pady=(4, 12))
+        ttk.Label(frame, text='Review each match, then Save. Suggestions may come from previous successful imports. Products support Service, Inventory Part and Non-inventory Part items. Discount and advance tax also support Non-inventory Part items. No customers or items are created.', wraplength=800).pack(anchor='w', pady=(4, 12))
         scroller = ttk.Frame(frame)
         scroller.pack(fill='both', expand=True)
         canvas = tk.Canvas(scroller, highlightthickness=0, background='#f3f5f9')
@@ -677,6 +699,7 @@ class App:
                                 else 'Use Cancel fetch and wait for the current request to finish.' if self.connection_task == 'fetch'
                                 else 'Wait for the current operation to finish. During import, use Stop after current invoice.', parent=self.root)
             return
+        self.close_service()
         self.root.destroy()
 
 

@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $processor = $null
 $ticket = $null
@@ -22,11 +24,23 @@ public static class QuickBooksReadOnly {
     }
 }
 "@
-    $requests = [Console]::In.ReadToEnd() | ConvertFrom-Json
-    $kinds = @('Company', 'Customer', 'Item')
-    foreach ($optional in @('Invoice', 'Preferences')) {
+    do {
+    $expectedCompany = ''
+    if ($persistentBridge) {
+        $line = [Console]::In.ReadLine()
+        if ($null -eq $line) { break }
+        $packet = $line | ConvertFrom-Json
+        $requests = $packet.requests
+        $expectedCompany = $packet.expected_company
+    } else {
+        $requests = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    }
+    $stage = 'request validation'
+    $kinds = @('Company')
+    foreach ($optional in @('Customer', 'Item', 'Invoice', 'Preferences')) {
         if ($requests.PSObject.Properties.Name -contains $optional) { $kinds += $optional }
     }
+    if (@($requests.PSObject.Properties.Name).Count -ne $kinds.Count) { throw 'Unexpected request kind' }
     # Validate the entire request set before opening a QuickBooks session.
     foreach ($kind in $kinds) {
         [xml]$document = $requests.$kind
@@ -35,17 +49,23 @@ public static class QuickBooksReadOnly {
             throw 'Only read-only queries are allowed'
         }
     }
-    $stage = 'COM activation'
-    $processor = New-Object -ComObject QBXMLRP2.RequestProcessor
-    $stage = 'OpenConnection2'
-    $processor.OpenConnection2('', 'Salesflo QuickBooks Read Only Inspector', 1)
-    $connected = $true
-    $stage = 'read-only authorization preferences'
-    [QuickBooksReadOnly]::Set($processor.AuthPreferences)
+    if ($null -eq $processor) {
+        $stage = 'COM activation'
+        $processor = New-Object -ComObject QBXMLRP2.RequestProcessor
+        $stage = 'OpenConnection2'
+        $processor.OpenConnection2('', 'Salesflo QuickBooks Read Only Inspector', 1)
+        $connected = $true
+        $stage = 'read-only authorization preferences'
+        [QuickBooksReadOnly]::Set($processor.AuthPreferences)
+    }
     $stage = 'BeginSession'
     $ticket = $processor.BeginSession('', 2)
     $stage = 'company identity and supported versions'
     $companyFile = $processor.GetCurrentCompanyFileName($ticket)
+    $stage = 'company verification'
+    if ($expectedCompany -and [IO.Path]::GetFullPath($companyFile) -ine [IO.Path]::GetFullPath($expectedCompany)) {
+        throw 'Wrong company file'
+    }
     $versions = @($processor.QBXMLVersionsForSession($ticket))
     if ($versions -notcontains '6.0') { throw 'qbXML 6.0 is required' }
     $responses = @{}
@@ -82,6 +102,16 @@ public static class QuickBooksReadOnly {
         $responses[$kind] = @($pages.ToArray())
     }
     $output = @{ company_file = $companyFile; versions = $versions; responses = $responses }
+    # Keep the request processor connection, but release the file session so
+    # users can switch companies and the separate importer can obtain access.
+    $stage = 'EndSession'
+    $processor.EndSession($ticket)
+    $ticket = $null
+    if ($persistentBridge) {
+        [Console]::Out.WriteLine(($output | ConvertTo-Json -Depth 8 -Compress))
+        [Console]::Out.Flush()
+    }
+    } while ($persistentBridge)
 } catch {
     $failed = $true
     $failureCode = $_.Exception.HResult.ToString('X8')
@@ -98,4 +128,4 @@ if ($failed) {
     @{ stage = $stage; hresult = $failureCode } | ConvertTo-Json -Compress
     exit 2
 }
-$output | ConvertTo-Json -Depth 8 -Compress
+if (-not $persistentBridge) { $output | ConvertTo-Json -Depth 8 -Compress }

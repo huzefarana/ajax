@@ -162,6 +162,8 @@ def test_service_refreshes_created_records_and_keeps_manual_adjustment_mappings(
     from datetime import date
     from salesflo_qb.batch import DISCOUNT, ADVANCE_TAX
     service, state = batch_setup
+    from test_batch import track_quickbooks_reads
+    reads = track_quickbooks_reads(service)
     state['qb']['items'].append({'ListID': 'TEMPLATE', 'FullName': 'Inventory Template',
         'type': 'Inventory', 'IsActive': 'true', 'IncomeAccountRef': {'ListID': 'SALES'},
         'COGSAccountRef': {'ListID': 'COGS'}, 'AssetAccountRef': {'ListID': 'STOCK'}})
@@ -185,3 +187,4 @@ def test_service_refreshes_created_records_and_keeps_manual_adjustment_mappings(
     assert row.preview['customer']['quickbooks_customer']['ListID'].startswith('NEW-')
     service.create_missing_records(row, '25', None, creator=creator)
     assert len(writes) == 3 and row.status == 'Ready'
+    assert sum(read.get('include_lists', False) for read in reads) == 5

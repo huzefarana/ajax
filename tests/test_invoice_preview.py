@@ -319,14 +319,14 @@ def test_manual_duplicate_blocks_creation(posting_report, store):
         post_once(posting_report, packet, store, writer=lambda p: pytest.fail('Created a duplicate'))
 
 
-@pytest.mark.parametrize('case', ['amount', 'tax', 'rounding', 'NonInventory', 'InventoryAssembly', 'OtherCharge', 'Closed', 'Open', 'Cancelled', 'Draft'])
+@pytest.mark.parametrize('case', ['amount', 'tax', 'rounding', 'InventoryAssembly', 'OtherCharge', 'Closed', 'Open', 'Cancelled', 'Draft'])
 def test_posting_gates_are_enforced(posting_report, case):
     from salesflo_qb.posting import prepare_post
     expected = '55.35'
     if case == 'amount': expected = '55.36'
     if case == 'tax': posting_report['quickbooks_preferences']['SalesTaxPreferences'] = {}
     if case == 'rounding': posting_report['commercial_report']['totals']['net amount'] = '55.40'
-    if case in ('NonInventory', 'InventoryAssembly', 'OtherCharge'):
+    if case in ('InventoryAssembly', 'OtherCharge'):
         posting_report['lines'][0]['quickbooks_item']['type'] = case
     if case in ('Closed', 'Open', 'Cancelled', 'Draft'):
         posting_report['source_invoice']['source']['status'] = case
@@ -429,8 +429,8 @@ def test_detail_footer_rounding_policy_is_consistent_with_printed_total(preview_
         with pytest.raises(DataError,match='one paisa'): prepare_post(report,'55.35')
 
 
-def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs):
-    from salesflo_qb.posting import prepare_post
+@pytest.fixture
+def sap_cash_memo_html():
     from salesflo_qb.salesflo.commercial_sap import SAP_COLUMNS
 
     def row(values):
@@ -462,6 +462,13 @@ def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs):
         + row(('Net Payable Amount:', '55.36'))
         + '</table></td></tr></table>'
     )
+    return html
+
+
+def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs, sap_cash_memo_html):
+    from salesflo_qb.posting import prepare_post
+
+    html = sap_cash_memo_html
     invoice, _, qb, kwargs = preview_inputs
     commercial = parse_commercial(html)
     assert commercial['totals']['gross amount'] == '60.00'
@@ -476,3 +483,57 @@ def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs):
     assert prepare_post(preview, '55.36')['expected_total'] == '55.36'
     with pytest.raises(DataError, match='line/footer discrepancy'):
         parse_commercial(html.replace('<td>20.00</td>', '<td>60.00</td>'))
+
+
+@pytest.mark.parametrize('second_description,second_amount,error', [
+    ('Second scheme', '0.44', None),
+    ('', '0.44', 'Invalid SAP cash memo promotion row'),
+    ('Second scheme', '-0.44', 'Invalid SAP cash memo promotion row'),
+    ('Second scheme', '0.45', 'promotions do not reconcile'),
+])
+def test_sap_grouped_promotions(sap_cash_memo_html, second_description, second_amount, error):
+    # Match Salesflo's merged group cells and stray empty <tr> tags, with
+    # multiple four-cell promotion blocks attached to the same parent row.
+    html = sap_cash_memo_html.replace(
+        '<td>Scheme</td><td></td><td>0.64</td><td>0.64</td>',
+        '<td>First scheme</td><td></td><td>0.20</td><td>0.20</td><tr></tr>'
+        f'<td>{second_description}</td><td></td><td>0.44</td><td>{second_amount}</td>',
+    ).replace('rowspan="2">Trade Offer', 'rowspan="4">Trade Offer')
+    if error:
+        with pytest.raises(DataError, match=error):
+            parse_commercial(html)
+    else:
+        report = parse_commercial(html)
+        assert report['promotions'] == [
+            {'description': 'First scheme', 'amount_raw': '0.20'},
+            {'description': 'Second scheme', 'amount_raw': '0.44'},
+            {'description': 'Discount', 'amount_raw': '4.00'},
+        ]
+        assert report['promotion_total_raw'] == '4.64'
+
+
+@pytest.mark.parametrize('group_cells', [
+    '<td>Trade Offer</td><td>Trade Offer</td>',
+    '<td rowspan="4">Trade Offer</td><td>Trade Offer</td>',
+    '<td rowspan="0">Trade Offer</td><td rowspan="4">Trade Offer</td>',
+])
+def test_sap_rejects_combined_promotions_without_merged_groups(sap_cash_memo_html, group_cells):
+    html = sap_cash_memo_html.replace(
+        '<td rowspan="2">Trade Offer</td><td rowspan="2">Trade Offer</td>', group_cells,
+    ).replace(
+        '<td>Scheme</td><td></td><td>0.64</td><td>0.64</td>',
+        '<td>First</td><td></td><td>0.20</td><td>0.20</td><tr></tr>'
+        '<td>Second</td><td></td><td>0.44</td><td>0.44</td>',
+    )
+    with pytest.raises(DataError, match='Invalid SAP cash memo promotion row'):
+        parse_commercial(html)
+
+
+def test_sap_rejects_incomplete_grouped_promotion(sap_cash_memo_html):
+    html = sap_cash_memo_html.replace(
+        '<td>Scheme</td><td></td><td>0.64</td><td>0.64</td>',
+        '<td>Scheme</td><td></td><td>0.64</td><td>0.64</td><tr></tr>'
+        '<td>Incomplete</td><td></td><td>0.00</td>',
+    )
+    with pytest.raises(DataError, match='Invalid SAP cash memo promotion row'):
+        parse_commercial(html)

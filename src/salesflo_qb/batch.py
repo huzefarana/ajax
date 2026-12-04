@@ -8,12 +8,12 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
+from time import monotonic
 
 from .config import Config
 from .domain import DataError, FetchCancelled, Invoice, canonical_json, check_fetch_cancelled, digest
-from .invoice_preview import build_preview, list_sources
+from .invoice_preview import SUPPORTED_ADVANCE_TAX_TYPES, SUPPORTED_DISCOUNT_TYPES, build_preview, list_sources
 from .posting import SUPPORTED_PRODUCT_TYPES, candidates, company_key, desktop_write_once, matching_lines, post_once, prepare_post
-from .quickbooks.inspect import inspect_quickbooks
 from .salesflo.client import Client
 from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
 from .salesflo.parsers import SessionExpired, parse_details
@@ -121,7 +121,7 @@ def mapped_preview(invoice, commercial, qb, store, company_file):
 
 class BatchService:
     def __init__(self, config_file, company_file, *, review_db=None, posting_db=None,
-                 client_factory=None, inspector=inspect_quickbooks, writer=desktop_write_once, business_id='legacy'):
+                 client_factory=None, inspector=None, writer=desktop_write_once, business_id='legacy'):
         self.business_id = business_id
         self.config_file, self.company_file = Path(config_file), company_file
         if review_db is None or posting_db is None:
@@ -130,9 +130,23 @@ class BatchService:
         self.review_db = Path(review_db) if review_db is not None else paths.review_db()
         self.posting_db = Path(posting_db) if posting_db is not None else paths.posting_db()
         self.client_factory = client_factory or (lambda: Client(Config.read(self.config_file)))
+        if inspector is None:
+            from .quickbooks.reader import QuickBooksReader
+            inspector = QuickBooksReader()
         self.inspector, self.writer = inspector, writer
         self.qb = None
         self.rows = []
+        self._catalog = None
+        self._catalog_loaded_at = 0
+        self._hydrated_ids = set()
+        self._header_snapshot = False
+
+    def close(self):
+        close = getattr(self.inspector, 'close', None)
+        if close:
+            close()
+        self.qb, self._catalog = None, None
+        self._hydrated_ids.clear()
 
     def store(self, path):
         return Store(path, business_id=self.business_id)
@@ -154,17 +168,77 @@ class BatchService:
 
     def connect(self):
         self.check_business()
-        qb = self.inspector(include_invoices=True, include_preferences=True)
+        self.qb = None
+        try:
+            qb = self.inspector(include_lists=False, expected_company=self.company_file)
+        except Exception:
+            self.close()
+            raise
         if self.company_file and company_key(qb['company_file']) != company_key(self.company_file):
+            self.close()
             raise DataError('The open QuickBooks company differs from the selected company. Open the correct company first.')
         self.company_file, self.qb = qb['company_file'], qb
         return qb
+
+    def load_snapshot(self, progress):
+        self.check_business()
+        refresh_catalog = (self._catalog is None or self._catalog['company'] != company_key(self.company_file)
+                           or monotonic() - self._catalog_loaded_at >= 300)
+        progress('Reading QuickBooks invoice headers' + (' and customer/item lists…' if refresh_catalog else ' using cached customer/item lists…'))
+        try:
+            qb = self.inspector(include_lists=refresh_catalog, include_invoices=True, include_preferences=True,
+                                invoice_lines=False, expected_company=self.company_file)
+            if company_key(qb['company_file']) != company_key(self.company_file):
+                raise DataError('The open QuickBooks company differs from the selected company. Open the correct company first.')
+            if refresh_catalog:
+                self._catalog = {'company': company_key(self.company_file),
+                                 'customers': qb['customers'], 'items': qb['items']}
+                self._catalog_loaded_at = monotonic()
+            else:
+                qb.update(customers=self._catalog['customers'], items=self._catalog['items'])
+            self.qb = qb
+            self._header_snapshot = True
+            self._hydrated_ids = set()
+        except Exception:
+            self.close()
+            raise
+
+    def hydrate_candidates(self):
+        if not self._header_snapshot:
+            return
+        wanted = set()
+        with self.store(self.review_db) as store:
+            for row in self.rows:
+                if row.invoice is None or row.commercial is None:
+                    continue
+                try:
+                    preview = mapped_preview(row.invoice, row.commercial, self.qb, store, self.company_file)
+                except DataError:
+                    continue  # Unmapped invoices cannot be reviewed or imported yet.
+                wanted.update(record['txn_id'] for record in candidates(preview, self.qb['invoices']))
+        wanted = sorted(wanted - self._hydrated_ids)
+        details = {}
+        try:
+            for start in range(0, len(wanted), 100):
+                ids = wanted[start:start + 100]
+                qb = self.inspector(include_lists=False, include_invoices=True, invoice_ids=ids,
+                                    expected_company=self.company_file)
+                if company_key(qb['company_file']) != company_key(self.company_file):
+                    raise DataError('QuickBooks company changed. Reconnect and fetch again.')
+                details.update((record['txn_id'], record) for record in qb['invoices'] if record['txn_id'] in ids)
+            if set(wanted) != set(details):
+                raise DataError('QuickBooks invoices changed during review. Fetch again before importing.')
+            self.qb['invoices'] = [details.get(record['txn_id'], record) for record in self.qb['invoices']]
+            self._hydrated_ids.update(wanted)
+        except Exception:
+            self.close()
+            raise
 
     def fetch(self, start, end, progress=lambda message: None, stop=None):
         filter_dates([], start, end)
         self.rows = []
         check_fetch_cancelled(stop)
-        progress('Checking QuickBooks company and existing invoices…')
+        progress('Checking QuickBooks company…')
         self.connect()
         check_fetch_cancelled(stop)
         client = self.client_factory()
@@ -193,6 +267,11 @@ class BatchService:
         check_fetch_cancelled(stop)
         self.rows = rows
         try:
+            if self.rows:
+                self.load_snapshot(progress)
+                progress('Checking possible QuickBooks duplicates…')
+            else:
+                self._header_snapshot = False
             result = self.refresh(stop=stop)
             check_fetch_cancelled(stop)
             return result
@@ -202,6 +281,7 @@ class BatchService:
 
     def refresh(self, *, stop=None):
         check_fetch_cancelled(stop)
+        self.hydrate_candidates()
         states = ledger_states(self.posting_db, company_key(self.company_file), self.business_id)
         with self.store(self.review_db) as store:
             for row in self.rows:
@@ -258,8 +338,8 @@ class BatchService:
             for kind, code in required_codes(row.invoice, row.commercial):
                 mapping = store.mapping(company_key(self.company_file), row.invoice, kind, code)
                 records = self.qb['customers'] if kind == 'customer' else self.qb['items']
-                if code == DISCOUNT: records = [r for r in records if r.get('type') == 'Discount']
-                elif code == ADVANCE_TAX: records = [r for r in records if r.get('type') == 'OtherCharge']
+                if code == DISCOUNT: records = [r for r in records if r.get('type') in SUPPORTED_DISCOUNT_TYPES]
+                elif code == ADVANCE_TAX: records = [r for r in records if r.get('type') in SUPPORTED_ADVANCE_TAX_TYPES]
                 elif kind == 'item': records = [r for r in records if r.get('type') in SUPPORTED_PRODUCT_TYPES]
                 records = [r for r in records if r.get('IsActive') == 'true']
                 label = row.source.customer_name if kind == 'customer' else next(
@@ -290,10 +370,15 @@ class BatchService:
         if row not in self.rows:
             raise DataError('Choose an invoice from the current fetch.')
         self.connect()
-        with self.store(self.review_db) as store:
-            create_missing([row], self.qb, store, self.company_file, margin, template_id,
-                           writer=creator or desktop_create)
-        self.connect()
+        self._catalog = None
+        self.load_snapshot(lambda message: None)
+        try:
+            with self.store(self.review_db) as store:
+                create_missing([row], self.qb, store, self.company_file, margin, template_id,
+                               writer=creator or desktop_create)
+        finally:
+            self._catalog = None
+        self.load_snapshot(lambda message: None)
         return self.refresh()
 
     def import_selected(self, selected, progress=lambda message: None, stop=None):
@@ -320,7 +405,8 @@ class BatchService:
                         if source is None: raise DataError('Invoice is no longer listed in Salesflo; fetch again.')
                         invoice = Invoice(source, parse_details(client.details(source.source_id)))
                         commercial = parse_commercial(client.invoice_report(source.source_id))
-                        qb = self.inspector(include_invoices=True, include_preferences=True)
+                        qb = self.inspector(include_invoices=True, include_preferences=True,
+                                            expected_company=self.company_file)
                         with self.store(self.review_db) as store:
                             preview = mapped_preview(invoice, commercial, qb, store, self.company_file)
                         if review_hash(preview) != row.reviewed_hash:

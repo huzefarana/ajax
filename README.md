@@ -185,7 +185,8 @@ The desktop screen uses Tk, included with the standard Windows Python installati
 It runs network/SDK operations on one worker thread and updates Tk on its event
 thread, so the window remains responsive while invoices are fetched/imported.
 
-1. Open the intended company in QuickBooks. Click **Connect QuickBooks**. The
+1. Open the intended company in QuickBooks. The app automatically checks the saved
+   company on startup; on first use or after switching businesses, click **Connect QuickBooks**. The
    company-file field may be empty on first use to identify the open company;
    after that the saved expected path must match the open file.
 2. Choose the Salesflo **Invoice Date** range (DD/MM/YYYY). **Today** and
@@ -227,11 +228,27 @@ match. An untagged manual invoice with the same customer/amount still blocks for
 review. Uncertain writes stop the remaining batch and are never blindly retried.
 
 The GUI shares AppData's `posting.sqlite3` and its single-writer lock with the CLI.
+QuickBooks connection checks read only the company identity. A hidden read-only
+PowerShell bridge reuses its request-processor connection while the app is open,
+and releases each company session after reading so company switching and the
+separate importer remain possible. Closing the app, switching businesses or
+manually reconnecting closes the old bridge. A failed bridge is discarded and
+the next fetch can reconnect; no invoice write is automatically retried.
+
+Fetching caches customer/item lists in memory for up to five minutes per company.
+Click **Connect QuickBooks** to clear that cache immediately after changing lists
+in QuickBooks. Every nonempty fetch reads fresh invoice headers across the company
+to preserve duplicate detection across dates and customers, then requests line
+details only for potential matches. An empty Salesflo result skips those queries.
+Creating missing records refreshes the lists immediately. Importing always reads
+fresh customer/items, preferences and invoices, and the writer retains its final
+in-session company and duplicate checks. Cached preview data never authorizes a write.
+
 Its connection paths are saved in AppData's `desktop-settings.json`; browser-refreshed
 session cookies use the protected session file described below. Changing company/session paths requires
 reconnecting, and changing dates requires fetching again. No queued selection is
 automatically resumed after restart. All existing single-invoice accounting gates
-still apply: Service or Inventory Part products, the supported report/tax layouts and rounding policies,
+still apply: Service, Inventory Part or Non-inventory Part products, the supported report/tax layouts and rounding policies,
 and the verified sales-tax-disabled QuickBooks setup. Unsupported bills remain
 blocked for review. Missing mappings are handled in the screen.
 
@@ -507,15 +524,15 @@ The importer rechecks the expected open company, preferences and potential dupli
 invoices in the same SDK session immediately before a single InvoiceAdd call. No
 ProcessRequest write is automatically retried. Authorization is completed by the user.
 
-The writer supports Serviced bills with existing active Service or Inventory Part
-items, a mapped Discount item, an OtherCharge advance-tax item when the invoice
+The writer supports Serviced bills with existing active Service, Inventory Part or Non-inventory Part
+items, a mapped Discount or Non-inventory Part discount item, and an OtherCharge or Non-inventory Part advance-tax item when the invoice
 includes advance tax, and QuickBooks sales-tax-disabled
 preferences. It preserves the existing item/account setup; it creates no customers,
 items or accounts. It uses the verified rounding policy for the recognized report
 template, requires the explicitly approved total, and adds no balancing line.
-Larger unsupported differences, additional GST/further tax, Non-inventory products
-and Inventory Assembly products are blocked. Product dropdowns include both
-Service and Inventory Part items, preserving full parent/subitem names and saving
+Larger unsupported differences, additional GST/further tax
+and Inventory Assembly products are blocked. Product dropdowns include
+Service, Inventory Part and Non-inventory Part items, preserving full parent/subitem names and saving
 their ListIDs. Inventory invoice lines use the reviewed source quantity, rate and
 amount with the selected item's existing QuickBooks setup; no separate inventory
 adjustment is created. Unit conversion remains unsupported.

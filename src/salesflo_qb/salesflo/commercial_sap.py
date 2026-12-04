@@ -90,7 +90,21 @@ def parse_sap(soup, rows, headers):
                         if nested.find('td', string=re.compile(r'^\s*Promotion Applied\s*$'))]
     if len(promotion_tables) != 1:
         raise DataError('Expected one SAP cash memo promotion summary')
-    promo_rows = [_values(row) for row in promotion_tables[0].find_all('tr')]
+    promo_rows = []
+    for row in promotion_tables[0].find_all('tr'):
+        values = _values(row)
+        # Salesflo sometimes places several promotions in one <tr>: the two
+        # row-spanned group cells precede repeating four-cell promotion blocks.
+        if len(values) > 6:
+            cells = row.find_all(['td', 'th'], recursive=False)
+            if ((len(values) - 2) % 4 != 0
+                    or any(not re.fullmatch(r'[2-9]|[1-9]\d+', cell.get('rowspan', ''))
+                           for cell in cells[:2])):
+                raise DataError('Invalid SAP cash memo promotion row')
+            promo_rows.extend(values[:2] + values[index:index + 4]
+                              for index in range(2, len(values), 4))
+        else:
+            promo_rows.append(values)
     promo_rows = [values for values in promo_rows if values]
     if (len(promo_rows) < 3 or promo_rows[0] != ['Promotion Applied']
             or list(map(label_key, promo_rows[1])) != [
