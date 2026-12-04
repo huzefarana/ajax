@@ -76,6 +76,9 @@ def parse_commercial(text: str) -> dict:
     if len(headers) == len(COMPACT_COLUMNS) and set(headers) == set(COMPACT_COLUMNS):
         from .commercial_compact import parse_compact
         return parse_compact(soup, rows, headers)
+    from .commercial_sap import SAP_COLUMNS, parse_sap
+    if tuple(headers) == SAP_COLUMNS:
+        return parse_sap(soup, rows, headers)
     advance_tax = _tax_header(headers)
     expected_columns = [advance_tax['column'] if column == 'non atl 2.50%' else column
                         for column in COLUMNS if column != 'non atl 2.50%' or advance_tax['column'] is not None]

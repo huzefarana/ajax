@@ -427,3 +427,52 @@ def test_detail_footer_rounding_policy_is_consistent_with_printed_total(preview_
         assert prepare_post(report,'55.35')['expected_total']=='55.35'
     else:
         with pytest.raises(DataError,match='one paisa'): prepare_post(report,'55.35')
+
+
+def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs):
+    from salesflo_qb.posting import prepare_post
+    from salesflo_qb.salesflo.commercial_sap import SAP_COLUMNS
+
+    def row(values):
+        return '<tr>' + ''.join(f'<td>{value}</td>' for value in values) + '</tr>'
+
+    html = (
+        '<table class="storeinfo">'
+        + row(('Cash Memo / Invoice No:', 'INV-TEST'))
+        + row(('Customer Code:', 'NTEST'))
+        + row(('Store Name / Owner Name:', 'Synthetic Store'))
+        + row(('Invoice Date:', '24 November 2026'))
+        + '</table><table id="report">'
+        + row(SAP_COLUMNS)
+        + row(('1', 'FG001', 'SKU00001', 'One', '60 ML', '2', '10.00', '0.64', '0.91', '1.55', '18.45'))
+        + row(('2', 'FG002', 'SKU00002', 'Two', '75 ML', '4', '10.00', '0', '3.10', '3.10', '36.90'))
+        + '<tr id="footer"><td colspan="5">Total</td><td>6</td><td>20.00</td><td>0.64</td>'
+          '<td>4.00</td><td>4.64</td><td>55.36</td></tr>'
+          '<tr><td><table><tr><td colspan="6">Promotion Applied</td></tr>'
+        + row(('Promotion Column/Type', 'Promotion Groups', 'Promotion Description',
+               'Discount %', 'Discount Amount', 'Total Applied'))
+        + '<tr><td rowspan="2">Trade Offer</td><td rowspan="2">Trade Offer</td>'
+          '<td>Scheme</td><td></td><td>0.64</td><td>0.64</td><tr></tr></tr>'
+          '<tr><td rowspan="2">Other Discount</td><td>Group</td>'
+          '<td>Discount</td><td></td><td></td><td>4.00</td><tr></tr></tr>'
+        + row(('Total', '', '', '', '', '4.64'))
+        + '</table></td><td><table>'
+        + row(('Gross Payable Amount:', '55.36'))
+        + row(('Advance C.A:', '0'))
+        + row(('Net Payable Amount:', '55.36'))
+        + '</table></td></tr></table>'
+    )
+    invoice, _, qb, kwargs = preview_inputs
+    commercial = parse_commercial(html)
+    assert commercial['totals']['gross amount'] == '60.00'
+    assert commercial['source_totals']['trade price'] == '20.00'
+    assert commercial['promotions'] == [
+        {'description': 'Scheme', 'amount_raw': '0.64'},
+        {'description': 'Discount', 'amount_raw': '4.00'},
+    ]
+    preview = build_preview(invoice, commercial, qb, **kwargs)
+    assert preview['calculated_total'] == '55.36'
+    preview.update(source_invoice=invoice.to_dict(), quickbooks_preferences={'AccountingPreferences': {}})
+    assert prepare_post(preview, '55.36')['expected_total'] == '55.36'
+    with pytest.raises(DataError, match='line/footer discrepancy'):
+        parse_commercial(html.replace('<td>20.00</td>', '<td>60.00</td>'))

@@ -8,6 +8,7 @@ import re
 from .domain import DataError, Invoice, check_fetch_cancelled, decimal_value, digest, normalize
 from .salesflo.commercial import (COMPACT_TEMPLATE, advance_tax_info, parse_commercial,
                                  printed_total_matches, printed_total_raw, report_decimal)
+from .salesflo.commercial_sap import SAP_TEMPLATE
 from .salesflo.parsers import parse_details, parse_list
 
 
@@ -79,12 +80,13 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
         raise DataError("The open QuickBooks company file does not match --company-file")
     source, details = invoice.source, invoice.details
     compact = commercial.get('template') == COMPACT_TEMPLATE
+    piece_only = compact or commercial.get('template') == SAP_TEMPLATE
     report_status = commercial['metadata'].get('invoice status')
     if details is None or source.issues or details.issues:
         raise DataError("Source invoice has missing or invalid details; review before preview")
     if (commercial["invoice_number"] != source.invoice_number
             or commercial["customer_code"] != source.customer_code
-            or (report_status is None and not compact)
+            or (report_status is None and not piece_only)
             or (report_status is not None and report_status.casefold() != source.status.casefold())
             or normalize(commercial["customer_name"]).casefold() != normalize(source.customer_name).casefold()
             or details.metadata.get("_invoice_number") != source.invoice_number
@@ -128,10 +130,10 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
         report_line = candidates[0]
         rate = decimal_value(line.price_ex_tax_raw)
         gross = line.quantity * rate
-        if compact and (line.quantity != report_decimal(report_line['unit'])
+        if piece_only and (line.quantity != report_decimal(report_line['unit'])
                         or decimal_value(line.price_tax_raw) != 0
                         or decimal_value(line.price_with_tax_raw) != rate):
-            raise DataError('Compact report and detail quantities or tax amounts do not agree')
+            raise DataError('Piece-quantity report and detail quantities or tax amounts do not agree')
         if (line.quantity <= 0 or rate < 0 or gross != report_decimal(report_line["gross amount"])
                 or rate != report_decimal(report_line["tp per unit exc.tax"])
                 or abs(line.total - report_decimal(report_line["net amount"])) > Decimal("0.005")):
