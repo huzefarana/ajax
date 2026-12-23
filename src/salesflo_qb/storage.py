@@ -165,6 +165,20 @@ class Store:
         finally:
             self.db.execute('PRAGMA foreign_keys=ON')
 
+    def cash_customer(self, company):
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cash_settings'").fetchone():
+            return None
+        row = self.db.execute('SELECT customer FROM cash_settings WHERE business_id=? AND company=?',
+                              (self.business_id, company)).fetchone()
+        return row[0] if row else None
+
+    def set_cash_customer(self, company, customer):
+        with self.db:
+            self.db.execute('''CREATE TABLE IF NOT EXISTS cash_settings (
+                business_id TEXT, company TEXT, customer TEXT, PRIMARY KEY(business_id,company))''')
+            self.db.execute('INSERT OR REPLACE INTO cash_settings VALUES (?,?,?)',
+                            (self.business_id, company, customer))
+
     def close(self):
         if self.db is not None:
             self.db.close()
@@ -231,7 +245,13 @@ class Store:
         if os.path.normcase(resolved) in {os.path.normcase(p) for p in protected}:
             raise DataError("Export path cannot overwrite the application database or its sidecar files")
 
-    def transition(self, company: str, invoice: Invoice, state: str, *, txn_id=None, edit_sequence=None, mapping_versions=None):
+    def transition(self, company: str, invoice: Invoice, state: str, *, txn_id=None, edit_sequence=None, mapping_versions=None, members=()):
+        with self.db:
+            self._transition(company, invoice, state, txn_id, edit_sequence, mapping_versions)
+            for member in members:
+                self._transition(company, member, state, txn_id, edit_sequence, {'cash_group': invoice.source.key})
+
+    def _transition(self, company, invoice, state, txn_id, edit_sequence, mapping_versions):
         if not company.strip():
             raise DataError("Company identity is required")
         current = self.state(company, invoice.source.key)
@@ -240,16 +260,15 @@ class Store:
             raise DataError(f"Invalid sync transition: {previous} -> {state}")
         if state == "imported" and (not txn_id or not edit_sequence):
             raise DataError("Confirmed TxnID and EditSequence required")
-        with self.db:
-            self.db.execute("""INSERT INTO sync_states VALUES (?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(business_id,company,invoice_key) DO UPDATE SET state=excluded.state,
-                  source_hash=excluded.source_hash,txn_id=COALESCE(excluded.txn_id,sync_states.txn_id),
-                  edit_sequence=COALESCE(excluded.edit_sequence,sync_states.edit_sequence),
-                  mapping_versions=excluded.mapping_versions,updated_at=excluded.updated_at""",
-                (company, invoice.source.key, state, invoice.canonical_hash, txn_id, edit_sequence,
-                 canonical_json(mapping_versions or {}), now(), self.business_id))
-            self.db.execute("INSERT INTO sync_attempts(company,invoice_key,state,created_at,detail,business_id) VALUES (?,?,?,?,?,?)",
-                            (company, invoice.source.key, state, now(), previous + " -> " + state, self.business_id))
+        self.db.execute("""INSERT INTO sync_states VALUES (?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(business_id,company,invoice_key) DO UPDATE SET state=excluded.state,
+              source_hash=excluded.source_hash,txn_id=COALESCE(excluded.txn_id,sync_states.txn_id),
+              edit_sequence=COALESCE(excluded.edit_sequence,sync_states.edit_sequence),
+              mapping_versions=excluded.mapping_versions,updated_at=excluded.updated_at""",
+            (company, invoice.source.key, state, invoice.canonical_hash, txn_id, edit_sequence,
+             canonical_json(mapping_versions or {}), now(), self.business_id))
+        self.db.execute("INSERT INTO sync_attempts(company,invoice_key,state,created_at,detail,business_id) VALUES (?,?,?,?,?,?)",
+                        (company, invoice.source.key, state, now(), previous + " -> " + state, self.business_id))
 
     @contextmanager
     def run(self):

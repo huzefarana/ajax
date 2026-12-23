@@ -63,6 +63,12 @@ try {
                 $existing.Other -eq $packet.invoice_number -or $existing.RefNumber -eq $packet.invoice_number) {
                 $duplicate = $true
             }
+            foreach ($member in $packet.members) {
+                if (($existing.Memo -and $existing.Memo.Contains($member.marker)) -or
+                    $existing.Other -eq $member.number -or $existing.RefNumber -eq $member.number) {
+                    $duplicate = $true
+                }
+            }
             $anotherSource = $false
             if ($existing.Memo -match '^Salesflo:([0-9a-f]{64})(\||$)') {
                 $anotherSource = ('Salesflo:' + $Matches[1]) -ne $sourceMarker

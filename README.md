@@ -17,7 +17,24 @@ One installation supports multiple saved businesses. In the desktop screen, use
 company-file path. Connect QuickBooks and sign into Salesflo for that business.
 Use the **Business** dropdown to switch. Switching clears the current preview and
 selection; connect to the selected business's QuickBooks company and fetch again.
-All businesses use customer-wise invoices. Loadform aggregation is not included.
+By default each bill creates a separate customer invoice. After connecting to
+QuickBooks, choose **Cash sales**, enable **Combine cash bills by loadform**,
+select the existing cash customer and save. Fetch again. This setting applies
+only to the selected business and QuickBooks company file.
+
+With grouping enabled, the invoice report's **Total Credit Amount** determines
+routing by assumption. Zero groups cash bills under the loadform number. A
+positive value posts the full individual invoice to its mapped customer.
+Missing, ambiguous, negative or invalid values require review. Some Salesflo
+templates omit this field. The app never infers cash from the report title.
+Both routes create invoices only. No payment is recorded.
+
+Select a cash row to review its bills and combined lines. Match existing items
+for the group. Products retain separate rates and tax categories stay separate.
+Include all listed Serviced bills for the loadform in the date range. An
+unclassified member holds the cash group. Import rechecks membership, reports,
+customer and item mappings. Every included bill shares the group's transaction
+ID. Late additions to a posted cash group require review.
 
 **Add business** includes a distribution margin percentage. After fetching, select
 an invoice and choose **Create missing…** beside **Match customer / items…** to

@@ -118,6 +118,7 @@ class App:
         self.business_combo.bind('<<ComboboxSelected>>', self.switch_business)
         self.controls.append(self.business_combo)
         self.button(business_bar, 'Add business', self.add_business, compact=True).pack(side='left', padx=10)
+        self.button(business_bar, 'Cash sales', self.cash_settings, compact=True).pack(side='left', padx=(0, 10))
         ttk.Label(business_bar, textvariable=self.business_origin, foreground='#59677a', wraplength=360).pack(side='left')
         ttk.Label(setup, text='QuickBooks file').grid(row=1, column=0, sticky='w', padx=(0, 12))
         entry = ttk.Entry(setup, textvariable=self.company_file)
@@ -248,6 +249,38 @@ class App:
                 and self.company_file.get().strip() and Path(self.config_file.get()).is_file()):
             self.connect(automatic=True)
 
+    def cash_settings(self):
+        if self.busy or not self.connection_current(): return
+        def show(options):
+            customers, saved = options
+            window = tk.Toplevel(self.root)
+            window.title('Cash sales — ' + self.business_name.get())
+            window.transient(self.root)
+            window.grab_set()
+            frame = ttk.Frame(window, padding=20)
+            frame.pack(fill='both', expand=True)
+            enabled = tk.BooleanVar(value=bool(saved))
+            ttk.Checkbutton(frame, text='Combine cash bills by loadform', variable=enabled).pack(anchor='w')
+            ttk.Label(frame, wraplength=460, text='A zero Total Credit Amount sends the bill to the cash customer below. '
+                      'Positive amounts use individual customers. Missing amounts require review. '
+                      'This creates invoices only. Payments are recorded separately.').pack(pady=10)
+            ttk.Label(frame, text='QuickBooks cash customer').pack(anchor='w')
+            choice = ttk.Combobox(frame, values=sorted(customers, key=str.casefold), state='readonly', width=60)
+            choice.set(next((name for name, key in customers.items() if key == saved), ''))
+            choice.pack(fill='x', pady=6)
+            def save():
+                selected = customers.get(choice.get()) if enabled.get() else None
+                if enabled.get() and not selected:
+                    messagebox.showinfo('Cash sales', 'Select an active QuickBooks cash customer.', parent=window)
+                    return
+                window.destroy()
+                self.fetched_dates = None
+                self.work(lambda: self.service.save_cash_option(selected),
+                          lambda _: self.status.set('Cash settings saved. Fetch invoices again.'))
+            ttk.Button(frame, text='Save', command=save).pack(side='right', pady=8)
+            ttk.Button(frame, text='Cancel', command=window.destroy).pack(side='right', padx=8)
+        self.work(self.service.cash_options, show)
+
     def add_business(self):
         if self.busy: return
         window = tk.Toplevel(self.root)
@@ -275,6 +308,9 @@ class App:
     def create_missing(self):
         if self.busy or not self.connection_current(): return
         row = self.focused_row()
+        if row and row.route == 'Cash':
+            messagebox.showinfo('Cash sales', 'Use Match customer / items to select existing cash sale items.', parent=self.root)
+            return
         if row is None or row.invoice is None or row.commercial is None:
             messagebox.showinfo('Choose an invoice', 'Select a complete fetched invoice first.', parent=self.root)
             return
@@ -526,7 +562,7 @@ class App:
             self.rows, self.fetched_dates = rows, (start, end)
             self.salesflo_label.set('Salesflo connected; invoice access verified.')
             self.salesflo_badge.set_state('connected')
-            self.status.set(f'{len(rows)} Serviced invoices found by Invoice Date. Ready invoices are selected; already imported bills cannot be selected.'
+            self.status.set(f'{len(rows)} review entries for Serviced bills. Ready invoices are selected; already imported bills cannot be selected.'
                             if rows else 'No Serviced invoices for these Invoice Dates. Try another date or range.')
         self.work(lambda: self.service.fetch(start, end, self.report_progress, stop=self.stop), done)
 
@@ -538,7 +574,7 @@ class App:
             checkbox = '☑' if row.selected else ('☐' if row.status in SELECTABLE else '—')
             amount = f'{decimal_value(row.amount):,.2f}'
             self.tree.insert('', 'end', iid=row.source.key, values=(checkbox, row.source.invoice_number,
-                             row.source.customer_name, invoice_date(row.source).strftime('%d/%m/%Y'), amount, row.status), tags=(row.status,))
+                             ('Credit · ' if row.route == 'Credit' else '') + row.source.customer_name, invoice_date(row.source).strftime('%d/%m/%Y'), amount, row.status), tags=(row.status,))
             if row.selected: selected.append(row)
         if focused and self.tree.exists(focused):
             self.tree.selection_set(focused)
@@ -580,6 +616,15 @@ class App:
         if row:
             text = f'{row.source.invoice_number}  |  {row.source.customer_name}\n{row.status}: {row.reason}\n'
             text += '\nInvoice Date: ' + invoice_date(row.source).strftime('%d/%m/%Y')
+            if row.members:
+                text += '\nCash loadform — ' + row.source.invoice_number
+                if row.preview:
+                    text += '\nQB customer: ' + row.preview['customer']['quickbooks_customer']['FullName']
+                for bill in row.members:
+                    text += f'\n{bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
+                text += '\n'
+            elif row.route:
+                text += f"\n{row.route}  |  Total Credit Amount: {row.commercial['credit_amount']}  |  Loadform: {row.source.raw_cells[3]}"
             if row.preview:
                 for line in row.preview['lines']:
                     name = line['quickbooks_item']['FullName']
@@ -588,7 +633,7 @@ class App:
                     prefix = (line['quantity'] + ' × ' + line['rate'] + '  ') if line['kind'] == 'product' else ''
                     text += f"\n{name}: {prefix}{line['amount']}"
                 text += '\n\nQuickBooks total: ' + row.preview['calculated_total']
-                text += '  |  Salesflo printed total: ' + printed_total_raw(row.commercial)
+                if not row.members: text += '  |  Salesflo printed total: ' + printed_total_raw(row.commercial)
                 seen = set()
                 for issue in row.preview['issues']:
                     if issue['code'] in ('report_line_sum_difference', 'promotion_total_difference', 'printed_total_difference', 'detail_footer_difference', 'service_item', 'advance_tax_rate_difference', 'compact_rounding_verified'):

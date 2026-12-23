@@ -18,7 +18,8 @@ from .salesflo.client import Client
 from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
 from .salesflo.parsers import SessionExpired, parse_details
 from .storage import Store
-from . import paths
+from . import paths, cash
+from .posting import check_members, posting_packet
 
 DISCOUNT = '@adjustment:discount'
 ADVANCE_TAX = '@adjustment:advance_tax'
@@ -61,6 +62,10 @@ class ReviewRow:
     selected: bool = False
     reviewed_hash: str = ''
     result: dict | None = None
+    route: str = ''
+    members: list | None = None
+    cohort: tuple = ()
+    blocked: bool = False
 
     @property
     def amount(self):
@@ -96,11 +101,12 @@ def required_codes(invoice, commercial=None):
     return codes
 
 
-def mapped_preview(invoice, commercial, qb, store, company_file):
+def mapped_preview(invoice, commercial, qb, store, company_file, cash_id=None):
     company = company_key(company_file)
     resolved = {}
     for kind, code in required_codes(invoice, commercial):
-        mapping = store.mapping(company, invoice, kind, code)
+        mapping = ({'list_id': cash_id, 'unit_conversion': ''} if cash_id and kind == 'customer'
+                   else store.mapping(company, invoice, kind, code))
         if not mapping:
             label = 'invoice discount' if code == DISCOUNT else 'advance tax' if code == ADVANCE_TAX else code
             raise DataError('Match customer/items before importing: ' + label)
@@ -123,6 +129,7 @@ class BatchService:
     def __init__(self, config_file, company_file, *, review_db=None, posting_db=None,
                  client_factory=None, inspector=None, writer=desktop_write_once, business_id='legacy'):
         self.business_id = business_id
+        self.cash_id = None
         self.config_file, self.company_file = Path(config_file), company_file
         if review_db is None or posting_db is None:
             from .migration import initialize_data
@@ -203,16 +210,51 @@ class BatchService:
             self.close()
             raise
 
+    def cash_options(self):
+        self.check_business()
+        qb = self.inspector(expected_company=self.company_file)
+        if company_key(qb['company_file']) != company_key(self.company_file):
+            raise DataError('QuickBooks company changed. Reconnect.')
+        with self.store(self.review_db) as store:
+            saved = store.cash_customer(company_key(self.company_file))
+        return {r['FullName']: r['ListID'] for r in qb['customers'] if r.get('IsActive') == 'true'}, saved
+
+    def save_cash_option(self, customer_id):
+        with self.store(self.review_db) as store:
+            store.set_cash_customer(company_key(self.company_file), customer_id)
+        self.rows = []
+        self._catalog = None
+
+    def read_row(self, client, source, stop=None):
+        invoice = Invoice(source, parse_details(client.details(source.source_id)))
+        check_fetch_cancelled(stop)
+        html = client.invoice_report(source.source_id)
+        report = parse_commercial(html)
+        route = cash.classify(html, source, report) if self.cash_id else ''
+        return ReviewRow(source, invoice, report, route=route)
+
+    def preview_row(self, row, qb, store):
+        if store.cash_customer(company_key(self.company_file)) != self.cash_id:
+            raise DataError('Cash settings changed. Fetch again.')
+        if not row.members:
+            return mapped_preview(row.invoice, row.commercial, qb, store, self.company_file)
+        parts = []
+        for member in row.members:
+            part = mapped_preview(member.invoice, member.commercial, qb, store, self.company_file, self.cash_id)
+            prepare_post(part, part['calculated_total'])
+            parts.append(part)
+        return cash.combine(row, parts)
+
     def hydrate_candidates(self):
         if not self._header_snapshot:
             return
         wanted = set()
         with self.store(self.review_db) as store:
             for row in self.rows:
-                if row.invoice is None or row.commercial is None:
+                if row.blocked or row.invoice is None or (not row.members and row.commercial is None):
                     continue
                 try:
-                    preview = mapped_preview(row.invoice, row.commercial, self.qb, store, self.company_file)
+                    preview = self.preview_row(row, self.qb, store)
                 except DataError:
                     continue  # Unmapped invoices cannot be reviewed or imported yet.
                 wanted.update(record['txn_id'] for record in candidates(preview, self.qb['invoices']))
@@ -246,6 +288,9 @@ class BatchService:
             client.stop = stop
             progress('Reading Salesflo invoice dates…')
             sources, _ = list_sources(client, max_pages=100, rows=100, stop=stop)
+            with self.store(self.review_db) as store:
+                self.cash_id = store.cash_customer(company_key(self.company_file))
+            listed = sources
             sources = filter_dates(sources, start, end)
             rows = []
             for index, source in enumerate(sources, 1):
@@ -253,9 +298,7 @@ class BatchService:
                 check_fetch_cancelled(stop)
                 row = ReviewRow(source)
                 try:
-                    row.invoice = Invoice(source, parse_details(client.details(source.source_id)))
-                    check_fetch_cancelled(stop)
-                    row.commercial = parse_commercial(client.invoice_report(source.source_id))
+                    row = self.read_row(client, source, stop)
                     check_fetch_cancelled(stop)
                 except (SessionExpired, FetchCancelled):
                     raise
@@ -265,7 +308,7 @@ class BatchService:
         finally:
             client.close()
         check_fetch_cancelled(stop)
-        self.rows = rows
+        self.rows = cash.partition(rows, listed, self.cash_id) if self.cash_id else rows
         try:
             if self.rows:
                 self.load_snapshot(progress)
@@ -287,17 +330,23 @@ class BatchService:
             for row in self.rows:
                 check_fetch_cancelled(stop)
                 row.selected, row.preview, row.reviewed_hash = False, None, ''
-                if row.invoice is None or row.commercial is None:
+                if row.blocked or row.invoice is None or (not row.members and row.commercial is None):
                     continue
                 store.save(row.invoice)
                 try:
-                    row.preview = mapped_preview(row.invoice, row.commercial, self.qb, store, self.company_file)
-                    prepare_post(row.preview, row.preview['calculated_total'])
+                    row.preview = self.preview_row(row, self.qb, store)
+                    if row.members:
+                        check_members(row.preview, states.get)
+                        self.packet(row.preview, row.preview['calculated_total'])
+                    else:
+                        prepare_post(row.preview, row.preview['calculated_total'])
                     row.reviewed_hash = review_hash(row.preview)
                     state = states.get(row.source.key)
                     matches = candidates(row.preview, self.qb['invoices'])
                     marker = 'Salesflo:' + row.source.key
                     verified = [r for r in matches if marker in r['memo'] and matching_lines(row.preview, r)]
+                    if state and state['state'] not in ('failed', 'ready') and json.loads(state['mapping_versions']).get('cash_group'):
+                        raise DataError('Previously included in a cash loadform. Review before importing.')
                     if state and (state['source_hash'] != row.invoice.canonical_hash or state['state'] in ('source_changed', 'needs_review')):
                         row.status, row.reason = 'Needs review', 'Source changed or requires manual review; not eligible for automatic import.'
                     elif state and state['state'] == 'imported':
@@ -320,12 +369,22 @@ class BatchService:
         return self.rows
 
     def mapping_choices(self, row):
+        if row.blocked:
+            raise DataError(row.reason)
+        if row.members:
+            choices = {}
+            for member in row.members:
+                for choice in self.mapping_choices(member):
+                    if choice['kind'] == 'item':
+                        choices[choice['code']] = choice
+            return list(choices.values())
         if row.invoice is None:
             raise DataError('No valid detail lines are available to map')
         choices, suggestions = [], {}
         for state in ledger_states(self.posting_db, company_key(self.company_file), self.business_id).values():
             if state['state'] != 'imported': continue
             snapshot = json.loads(state['mapping_versions']).get('preview', {})
+            if snapshot.get('commercial_report', {}).get('cash_members'): continue
             previous = snapshot.get('source_invoice', {}).get('source', {})
             if (previous.get('origin'), previous.get('distributor')) != (row.source.origin, row.source.distributor): continue
             customer = snapshot.get('customer', {}).get('quickbooks_customer', {})
@@ -367,6 +426,8 @@ class BatchService:
 
     def create_missing_records(self, row, margin, template_id, *, creator=None):
         from .quickbooks.catalog import create_missing, desktop_create
+        if row.route == 'Cash':
+            raise DataError('Use Match customer / items to select existing items for this cash loadform.')
         if row not in self.rows:
             raise DataError('Choose an invoice from the current fetch.')
         self.connect()
@@ -380,6 +441,32 @@ class BatchService:
             self._catalog = None
         self.load_snapshot(lambda message: None)
         return self.refresh()
+
+    def packet(self, preview, total):
+        parts = preview['commercial_report'].get('cash_members')
+        if not parts:
+            return prepare_post(preview, total)
+        if Decimal(total) != Decimal(preview['calculated_total']):
+            raise DataError('Cash total changed since review.')
+        packet = posting_packet(preview, Decimal(total))
+        packet['members'] = [{'marker': 'Salesflo:' + p['source_key'], 'number': p['invoice_number']}
+                             for p in parts]
+        return packet
+
+    def reread(self, row, current, client):
+        if not row.members:
+            source = current.get(row.source.key)
+            if source is None:
+                raise DataError('Invoice is no longer listed in Salesflo; fetch again.')
+            return self.read_row(client, source)
+        key = cash.load_key(row.members[0].source)
+        sources = [s for s in current.values() if cash.load_key(s) == key]
+        if tuple(sorted(s.key for s in sources)) != row.cohort:
+            raise DataError('Loadform membership changed. Fetch again.')
+        cohort = [self.read_row(client, s) for s in sources]
+        if {r.source.key for r in cohort if r.route == 'Cash'} != {r.source.key for r in row.members}:
+            raise DataError('Cash classification changed. Fetch again.')
+        return cash.group_row(cohort, self.cash_id)
 
     def import_selected(self, selected, progress=lambda message: None, stop=None):
         self.check_business()
@@ -401,17 +488,16 @@ class BatchService:
                         continue
                     progress(f'Importing {index} of {len(selected)}: {row.source.invoice_number}. Complete any QuickBooks authorization prompt.')
                     try:
-                        source = current.get(row.source.key)
-                        if source is None: raise DataError('Invoice is no longer listed in Salesflo; fetch again.')
-                        invoice = Invoice(source, parse_details(client.details(source.source_id)))
-                        commercial = parse_commercial(client.invoice_report(source.source_id))
+                        fresh = self.reread(row, current, client)
+                        if fresh.route != row.route:
+                            raise DataError('Cash classification changed. Fetch again.')
                         qb = self.inspector(include_invoices=True, include_preferences=True,
                                             expected_company=self.company_file)
                         with self.store(self.review_db) as store:
-                            preview = mapped_preview(invoice, commercial, qb, store, self.company_file)
+                            preview = self.preview_row(fresh, qb, store)
                         if review_hash(preview) != row.reviewed_hash:
                             raise DataError('Invoice, mapping or QuickBooks setup changed since preview. Fetch again before importing.')
-                        packet = prepare_post(preview, row.preview['calculated_total'])
+                        packet = self.packet(preview, row.preview['calculated_total'])
                         result = post_once(preview, packet, ledger, writer=self.writer)
                         row.result, row.selected = result, False
                         if result['result'] == 'imported':

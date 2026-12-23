@@ -87,6 +87,98 @@ def track_quickbooks_reads(service):
     return reads
 
 
+@pytest.fixture
+def cash_setup(batch_setup):
+    service, state = batch_setup
+    service.save_cash_option(state['qb']['customers'][0]['ListID'])
+    state['credit'] = {'123': '0.00', '124': '0'}
+    client = service.client_factory
+
+    class CashClient(client):
+        def invoice_report(self, identity):
+            html = super().invoice_report(identity)
+            amount = state['credit'].get(identity)
+            if amount is None:
+                return html
+            return html + f'<table><tr><th>Total Credit Amount:</th><td>{amount}</td></tr></table>'
+
+    service.client_factory = CashClient
+    return service, state
+
+
+def test_bulk_cash_import_tracks_members_and_blocks_individual_retry(cash_setup):
+    service, state = cash_setup
+    dates = date(2026, 11, 24), date(2026, 11, 25)
+    track_quickbooks_reads(service)
+    group, = service.fetch(*dates)
+    assert len(group.members) == 2
+    assert all(c['kind'] == 'item' for c in service.mapping_choices(group))
+    save_matches(service, group)
+    assert group.selected and group.amount == '110.70'
+    assert [line['quantity'] for line in group.preview['lines'] if line['kind'] == 'product'] == ['4', '8']
+    service.import_selected([group])
+    assert group.status == 'Imported', group.reason
+    assert len(state['writes']) == 1
+    assert service.fetch(*dates)[0].status == 'Already imported'
+    service.save_cash_option(None)
+    rows = service.fetch(*dates)
+    save_matches(service, rows[0])
+    assert all(r.status == 'Needs review' for r in rows)
+
+
+def test_mixed_loadform_and_changed_classification(cash_setup):
+    service, state = cash_setup
+    state['credit']['124'] = '1,200.00'
+    state['qb']['customers'].append({'FullName': 'Bulk Cash', 'ListID': 'bulk', 'IsActive': 'true'})
+    service.save_cash_option('bulk')
+    rows = service.fetch(date(2026, 11, 24), date(2026, 11, 25))
+    credit, group = rows
+    save_matches(service, credit)
+    assert credit.route == 'Credit' and group.route == 'Cash'
+    assert group.amount == credit.amount == '55.35'
+    assert group.preview['customer']['quickbooks_customer']['ListID'] == 'bulk'
+    assert credit.preview['customer']['quickbooks_customer']['ListID'] != 'bulk'
+    state['credit']['124'] = '0'
+    service.import_selected(rows)
+    assert not state['writes']
+
+
+def test_cash_unknown_write_reconciles_all_bills_then_holds_late_bill(cash_setup):
+    service, state = cash_setup
+    dates = date(2026, 11, 24), date(2026, 11, 25)
+    group, = service.fetch(*dates)
+    save_matches(service, group)
+    original = service.writer
+    def interrupted(packet):
+        original(packet)
+        raise TimeoutError()
+    service.writer = interrupted
+    service.import_selected([group])
+    assert group.status == 'Outcome unknown'
+    group, = service.fetch(*dates)
+    assert group.status == 'Ready to reconcile'
+    service.import_selected([group])
+    assert group.status == 'Already imported'
+    late = copy.deepcopy(state['rows'][0])
+    late['id'] = late['cell'][0] = '125'
+    late['cell'][2] = 'INV-LATE'
+    state['rows'].append(late)
+    state['credit']['125'] = '0'
+    group, = service.fetch(*dates)
+    assert group.status == 'Needs review' and not group.selected
+    assert len(state['writes']) == 1
+
+
+@pytest.mark.parametrize('value', [None, '-1', 'unknown'])
+def test_unclassified_and_partial_loadforms_are_held(cash_setup, value):
+    service, state = cash_setup
+    day = date(2026, 11, 24)
+    assert 'Date range' in service.fetch(day, day)[0].reason
+    state['credit']['124'] = value
+    rows = service.fetch(day, date(2026, 11, 25))
+    assert len(rows) == 2 and all(r.status == 'Needs review' and not r.selected for r in rows)
+
+
 def test_connect_is_identity_only_and_fetch_reuses_catalog_until_expiry(batch_setup, monkeypatch):
     service, state = batch_setup
     reads = track_quickbooks_reads(service)

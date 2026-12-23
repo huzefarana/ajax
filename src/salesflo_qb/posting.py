@@ -26,6 +26,9 @@ def company_key(path):
 
 
 def matching_lines(preview, transaction):
+    if preview.get('cash_fingerprint') and not transaction.get('memo', '').endswith('|Cash:' + preview['cash_fingerprint']):
+        return False
+
     def signature(line, target=False):
         item = line.get('item_id') if target else line['quickbooks_item']['ListID']
         amount = line.get('amount')
@@ -35,15 +38,14 @@ def matching_lines(preview, transaction):
     try:
         if Counter(signature(line) for line in preview['lines']) != Counter(signature(line, True) for line in transaction['lines']):
             return False
-        for line in preview['lines']:
-            if line['kind'] != 'product':
-                continue
-            matches = [r for r in transaction['lines'] if r['item_id'] == line['quickbooks_item']['ListID']]
-            if len(matches) != 1 or not matches[0]['quantity'] or not matches[0]['rate']:
-                return False
-            if (decimal_value(matches[0]['quantity']) != decimal_value(line['quantity']) or
-                    decimal_value(matches[0]['rate']) != decimal_value(line['rate'])):
-                return False
+        products = [line for line in preview['lines'] if line['kind'] == 'product']
+        ids = {line['quickbooks_item']['ListID'] for line in products}
+        expected = Counter((line['quickbooks_item']['ListID'], decimal_value(line['quantity']),
+                            decimal_value(line['rate'])) for line in products)
+        actual = Counter((line['item_id'], decimal_value(line['quantity']), decimal_value(line['rate']))
+                         for line in transaction['lines'] if line['item_id'] in ids)
+        if actual != expected:
+            return False
         return (transaction['customer_id'] == preview['customer']['quickbooks_customer']['ListID']
                 and decimal_value(transaction['total']) == decimal_value(preview['calculated_total'])
                 and decimal_value(transaction['tax_total']) == 0)
@@ -109,6 +111,10 @@ def prepare_post(preview, expected_total):
             or abs(report_decimal(totals['net amount']) - expected) > Decimal('0.01')
             or abs(invoice.source.amount - expected) > Decimal('0.01')):
         raise DataError('Source total discrepancy exceeds one paisa')
+    return posting_packet(preview, expected)
+
+
+def posting_packet(preview, expected):
     posting_date = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
     xml, memo = invoice_add_xml(preview, posting_date)
     return {'company_file': preview['company_file'], 'customer_id': preview['customer']['quickbooks_customer']['ListID'],
@@ -147,13 +153,43 @@ def desktop_write_once(packet):
         return {'result': 'error', 'write_started': started, 'stage': 'invalid bridge output'}
 
 
+def check_members(preview, lookup):
+    parts = preview['commercial_report'].get('cash_members', [])
+    members = []
+    group = lookup(preview['source_key'])
+    for part in parts:
+        member = Invoice.from_dict(part['source_invoice'])
+        state = lookup(member.source.key)
+        if state and state['state'] not in ('failed', 'ready'):
+            if (json.loads(state['mapping_versions']).get('cash_group') != preview['source_key']
+                    or not group or group['state'] != state['state']
+                    or state['source_hash'] != member.canonical_hash):
+                raise DataError('Cash bill already posted, changed or unresolved: ' + member.source.invoice_number)
+        if candidates(part, preview['existing_invoices']):
+            raise DataError('Possible individual QuickBooks duplicate: ' + member.source.invoice_number)
+        members.append(member)
+    if members and group and group['state'] not in ('failed', 'ready'):
+        if group['source_hash'] != Invoice.from_dict(preview['source_invoice']).canonical_hash:
+            raise DataError('Cash loadform membership or source changed. Review the prior entry.')
+    return members
+
+
 def post_once(preview, packet, store, *, writer=desktop_write_once):
     invoice = Invoice.from_dict(preview['source_invoice'])
     company = company_key(preview['company_file'])
+    members = check_members(preview, lambda key: store.state(company, key))
+    for member in members:
+        store.save(member)
     store.save(invoice)
+
+    def transition(state, **kwargs):
+        store.transition(company, invoice, state, members=members, **kwargs)
+
     state = store.state(company, invoice.source.key)
     matches = candidates(preview, preview['existing_invoices'])
     marker = 'Salesflo:' + preview['source_key']
+    if state and json.loads(state['mapping_versions']).get('cash_group') and state['state'] not in ('failed', 'ready'):
+        raise DataError('This bill belongs to an existing cash loadform. Review before importing.')
     if state and state['state'] in ('source_changed', 'needs_review'):
         raise DataError('Previously imported or uncertain source requires review')
     if state and state['state'] == 'imported':
@@ -162,34 +198,34 @@ def post_once(preview, packet, store, *, writer=desktop_write_once):
             raise DataError('Saved imported transaction is missing or changed; no new invoice will be created')
         return {'result': 'already_imported', 'txn_id': state['txn_id'], 'ref_number': verified[0]['ref_number']}
     if state and state['state'] == 'posting':
-        store.transition(company, invoice, 'outcome_unknown')
+        transition('outcome_unknown')
         state = store.state(company, invoice.source.key)
     recovered = [r for r in matches if marker in r['memo'] and matching_lines(preview, r)]
     if len(matches) == 1 and len(recovered) == 1:
         if not state or state['state'] not in ('posting', 'outcome_unknown'):
-            store.transition(company, invoice, 'ready')
-            store.transition(company, invoice, 'posting')
+            transition('ready')
+            transition('posting')
         transaction = recovered[0]
-        store.transition(company, invoice, 'imported', txn_id=transaction['txn_id'], edit_sequence=transaction['edit_sequence'])
+        transition('imported', txn_id=transaction['txn_id'], edit_sequence=transaction['edit_sequence'])
         return {'result': 'reconciled_existing', 'txn_id': transaction['txn_id'], 'ref_number': transaction['ref_number']}
     if matches:
         raise DataError('An existing or potentially duplicate invoice was found; no invoice created')
     if state and state['state'] == 'outcome_unknown':
         raise DataError('Prior write outcome is unknown with no confirmed match; manual review required before retry')
-    store.transition(company, invoice, 'ready')
+    transition('ready')
     # Persist all IDs, amounts, source and request bytes before any possible write.
-    store.transition(company, invoice, 'posting', mapping_versions={'posting_packet': packet, 'preview': preview})
+    transition('posting', mapping_versions={'posting_packet': packet, 'preview': preview})
     try:
         response = writer(packet)
     except Exception:
-        store.transition(company, invoice, 'outcome_unknown')
+        transition('outcome_unknown')
         raise DataError('Posting transport failed; outcome unknown. Reconcile before retry') from None
     if response.get('result') == 'duplicate':
-        store.transition(company, invoice, 'failed')
+        transition('failed')
         raise DataError('Final in-session duplicate check found an existing invoice; nothing added')
     if response.get('result') == 'error':
         target = 'outcome_unknown' if response.get('write_started', True) else 'failed'
-        store.transition(company, invoice, target)
+        transition(target)
         raise DataError('QuickBooks posting stopped at ' + str(response.get('stage', 'unknown')) +
                         ' (HRESULT ' + str(response.get('hresult', 'unknown')) + '); state=' + target)
     try:
@@ -199,7 +235,7 @@ def post_once(preview, packet, store, *, writer=desktop_write_once):
             raise ValueError()
         record = result.find('InvoiceRet')
         if result.get('statusCode') != '0' and record is None:
-            store.transition(company, invoice, 'failed')
+            transition('failed')
             raise DataError('QuickBooks rejected InvoiceAdd with status ' + str(result.get('statusCode')))
         if record is None:
             raise ValueError()
@@ -207,12 +243,12 @@ def post_once(preview, packet, store, *, writer=desktop_write_once):
     except (ET.ParseError, KeyError, ValueError) as error:
         if isinstance(error, DataError) and store.state(company, invoice.source.key)['state'] == 'failed':
             raise
-        store.transition(company, invoice, 'outcome_unknown')
+        transition('outcome_unknown')
         raise DataError('InvoiceAdd response could not be confirmed; outcome unknown. Do not retry blindly') from None
     verified = (result.get('statusCode') == '0' and matching_lines(preview, transaction)
                 and transaction['memo'] == packet['memo'] and transaction['source_reference'] == packet['invoice_number']
                 and transaction['txn_date'] == packet['posting_date'])
-    store.transition(company, invoice, 'imported', txn_id=transaction['txn_id'], edit_sequence=transaction['edit_sequence'],
+    transition('imported', txn_id=transaction['txn_id'], edit_sequence=transaction['edit_sequence'],
                      mapping_versions={'posting_packet': packet, 'preview': preview, 'verified': verified})
     return {'result': 'imported' if verified else 'imported_needs_review', 'txn_id': transaction['txn_id'],
             'ref_number': transaction['ref_number'], 'posting_date': transaction['txn_date'],

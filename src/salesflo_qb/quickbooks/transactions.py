@@ -40,6 +40,8 @@ def invoice_add_xml(preview, posting_date):
     date.fromisoformat(posting_date)
     source_key = preview['source_key']
     memo = 'Salesflo:' + source_key + '|Invoice:' + preview['invoice_number']
+    if preview.get('cash_fingerprint'):
+        memo += '|Cash:' + preview['cash_fingerprint']
     if len(preview['invoice_number']) > 29:
         raise DataError('Source invoice number exceeds the QuickBooks Other field limit')
     root = ET.Element('QBXML')
