@@ -16,6 +16,7 @@ from . import paths
 from .domain import DataError, FetchCancelled, decimal_value
 from .businesses import Businesses
 from .config import Config
+from .salesflo.client import check_saved_session
 from .salesflo.commercial import advance_tax_info, printed_total_raw
 from .salesflo.parsers import SessionExpired
 
@@ -57,6 +58,7 @@ class App:
         self.operation = None
         self.connection_task = None
         self.automatic_connection = False
+        self.startup_check = None
         root.title('Salesflo → QuickBooks | Invoice Import')
         root.geometry('1240x900')
         root.minsize(1050, 820)
@@ -152,12 +154,14 @@ class App:
         ttk.Label(toolbar, text='Click a row to see details. Click its checkbox to select.', foreground='#59677a').pack(side='right')
         table = ttk.Frame(body)
         table.grid(row=5, column=0, sticky='nsew')
-        columns = ('pick', 'number', 'customer', 'date', 'amount', 'status')
+        columns = ('pick', 'number', 'customer', 'date', 'amount', 'payment', 'received', 'outstanding', 'status')
         self.tree = ttk.Treeview(table, columns=columns, show='headings', selectmode='browse', height=9)
-        for key, title, width in [('pick', 'Select', 64), ('number', 'Salesflo invoice', 160), ('customer', 'Customer', 270),
-                                  ('date', 'Invoice Date', 130), ('amount', 'Total', 120), ('status', 'Status', 180)]:
+        for key, title, width in [('pick', 'Select', 54), ('number', 'Salesflo invoice', 128), ('customer', 'Customer', 130),
+                                  ('date', 'Invoice Date', 98), ('amount', 'Total', 98), ('payment', 'Payment', 82),
+                                  ('received', 'Received', 98), ('outstanding', 'Outstanding', 104), ('status', 'Status', 144)]:
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, minwidth=width, stretch=key == 'customer', anchor='e' if key == 'amount' else 'w')
+            self.tree.column(key, width=width, minwidth=width, stretch=key == 'customer',
+                             anchor='e' if key in ('amount', 'received', 'outstanding') else 'w')
         scroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side='left', fill='both', expand=True)
@@ -245,9 +249,36 @@ class App:
             close()
 
     def auto_connect(self):
-        if (not self.busy and self.service is None and self.business_id
-                and self.company_file.get().strip() and Path(self.config_file.get()).is_file()):
+        if self.busy or self.service is not None or not self.business_id:
+            return
+        config_file = Path(self.config_file.get())
+        origin = self.business_origin.get()
+        if not config_file.is_file():
+            self.salesflo_badge.set_state('review')
+            return
+        self.salesflo_badge.set_state('connecting')
+        self.startup_check = stop = Event()
+
+        def check():
+            try:
+                check_saved_session(config_file, origin, stop)
+                state = 'connected'
+            except SessionExpired:
+                state = 'expired'
+            except FetchCancelled:
+                return
+            except Exception:
+                state = 'error'
+            self.queue.put(('startup_salesflo', stop, state))
+
+        Thread(target=check, daemon=True).start()
+        if self.company_file.get().strip():
             self.connect(automatic=True)
+
+    def cancel_startup_check(self):
+        if self.startup_check is not None:
+            self.startup_check.set()
+            self.startup_check = None
 
     def cash_settings(self):
         if self.busy or not self.connection_current(): return
@@ -261,9 +292,9 @@ class App:
             frame.pack(fill='both', expand=True)
             enabled = tk.BooleanVar(value=bool(saved))
             ttk.Checkbutton(frame, text='Combine cash bills by loadform', variable=enabled).pack(anchor='w')
-            ttk.Label(frame, wraplength=460, text='A zero Total Credit Amount sends the bill to the cash customer below. '
-                      'Positive amounts use individual customers. Missing amounts require review. '
-                      'This creates invoices only. Payments are recorded separately.').pack(pady=10)
+            ttk.Label(frame, wraplength=460, text='Combine fully paid cash bills into one invoice per loadform for the customer below. '
+                      'Credit bills always use individual customers. Turn this off to keep every bill with its own customer. '
+                      'The app checks Salesflo payments in both modes and creates invoices only.').pack(pady=10)
             ttk.Label(frame, text='QuickBooks cash customer').pack(anchor='w')
             choice = ttk.Combobox(frame, values=sorted(customers, key=str.casefold), state='readonly', width=60)
             choice.set(next((name for name, key in customers.items() if key == saved), ''))
@@ -308,10 +339,10 @@ class App:
     def create_missing(self):
         if self.busy or not self.connection_current(): return
         row = self.focused_row()
-        if row and row.route == 'Cash':
+        if row and row.members:
             messagebox.showinfo('Cash sales', 'Use Match customer / items to select existing cash sale items.', parent=self.root)
             return
-        if row is None or row.invoice is None or row.commercial is None:
+        if row is None or row.blocked or row.invoice is None or row.commercial is None:
             messagebox.showinfo('Choose an invoice', 'Select a complete fetched invoice first.', parent=self.root)
             return
         window = tk.Toplevel(self.root)
@@ -409,6 +440,16 @@ class App:
         try:
             while True:
                 kind, callback, value = self.queue.get_nowait()
+                if kind == 'startup_salesflo':
+                    if callback is self.startup_check:
+                        self.startup_check = None
+                        self.salesflo_badge.set_state(value)
+                        self.salesflo_label.set({
+                            'connected': 'Salesflo connected. Invoice access verified.',
+                            'expired': 'Use Connect / Reconnect Salesflo to sign in.',
+                            'error': 'Could not verify Salesflo access. Check your connection.',
+                        }[value])
+                    continue
                 if kind == 'progress':
                     if self.connection_task == 'fetch' and self.stop.is_set():
                         continue
@@ -461,6 +502,9 @@ class App:
                     except (DataError, OSError) as error:
                         self.status.set(str(error))
                         messagebox.showerror('Setup could not be saved', str(error), parent=self.root)
+                    if getattr(self.service, 'session_warning', ''):
+                        self.status.set(self.status.get() + ' ' + self.service.session_warning)
+                        self.service.session_warning = ''
                 self.automatic_connection = False
                 self.render()
         except Empty:
@@ -474,6 +518,7 @@ class App:
         if connection == 'quickbooks':
             self.quickbooks_badge.set_state('unknown')
         else:
+            self.cancel_startup_check()
             self.salesflo_badge.set_state('unknown')
         self.fetched_dates = None
         for row in self.rows: row.selected = False
@@ -488,10 +533,13 @@ class App:
             messagebox.showerror('Check business setup', str(error), parent=self.root)
             return
         from .salesflo.reconnect import reconnect
+        self.cancel_startup_check()
         config_file = self.config_file.get()
         # A refreshed login can be another account. Never retain an old selection.
         self.rows, self.fetched_dates = [], None
-        if self.service: self.service.rows = []
+        if self.service:
+            self.service.close_salesflo()
+            self.service.rows = []
         self.render()
         self.salesflo_label.set('Opening Salesflo sign-in…')
         self.salesflo_badge.set_state('connecting')
@@ -528,7 +576,7 @@ class App:
             self.company_label.set('QuickBooks company: ' + qb['company']['CompanyName'])
             self.quickbooks_badge.set_state('connected')
             self.save_settings()
-            self.status.set('Connected. Choose the Salesflo Invoice Date range, then Fetch invoices.')
+            self.status.set('QuickBooks connected. Choose the Salesflo Invoice Date range, then Fetch invoices.')
         self.work(self.service.connect, done)
         self.status.set('Checking saved QuickBooks company…' if automatic else 'Checking QuickBooks company…')
 
@@ -556,6 +604,7 @@ class App:
             return
         self.rows, self.service.rows, self.fetched_dates = [], [], None
         self.connection_task = 'fetch'
+        self.cancel_startup_check()
         if self.salesflo_badge.connection_state != 'connected': self.salesflo_badge.set_state('connecting')
         self.render()
         def done(rows):
@@ -573,8 +622,11 @@ class App:
         for row in self.rows:
             checkbox = '☑' if row.selected else ('☐' if row.status in SELECTABLE else '—')
             amount = f'{decimal_value(row.amount):,.2f}'
+            received = f'{row.payment.received:,.2f}' if row.payment else '—'
+            outstanding = f'{row.payment.outstanding:,.2f}' if row.payment else '—'
             self.tree.insert('', 'end', iid=row.source.key, values=(checkbox, row.source.invoice_number,
-                             ('Credit · ' if row.route == 'Credit' else '') + row.source.customer_name, invoice_date(row.source).strftime('%d/%m/%Y'), amount, row.status), tags=(row.status,))
+                             row.source.customer_name, invoice_date(row.source).strftime('%d/%m/%Y'), amount,
+                             row.route or 'Review', received, outstanding, row.status), tags=(row.status,))
             if row.selected: selected.append(row)
         if focused and self.tree.exists(focused):
             self.tree.selection_set(focused)
@@ -616,15 +668,22 @@ class App:
         if row:
             text = f'{row.source.invoice_number}  |  {row.source.customer_name}\n{row.status}: {row.reason}\n'
             text += '\nInvoice Date: ' + invoice_date(row.source).strftime('%d/%m/%Y')
+            if row.payment:
+                p = row.payment
+                text += (f'\nSalesflo ledger: {row.route or "Review"}  |  Total: {p.amount:,.2f}'
+                         f'  |  Received: {p.received:,.2f}  |  Outstanding: {p.outstanding:,.2f}')
+                if p.reference:
+                    text += f'\nCash received: {p.date}  |  Reference: {p.reference}'
             if row.members:
                 text += '\nCash loadform — ' + row.source.invoice_number
                 if row.preview:
                     text += '\nQB customer: ' + row.preview['customer']['quickbooks_customer']['FullName']
                 for bill in row.members:
-                    text += f'\n{bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
+                    text += (f'\n{bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
+                             f'  |  Received: {bill.payment.received:,.2f} on {bill.payment.date}  |  {bill.payment.reference}')
                 text += '\n'
             elif row.route:
-                text += f"\n{row.route}  |  Total Credit Amount: {row.commercial['credit_amount']}  |  Loadform: {row.source.raw_cells[3]}"
+                text += f"\nLoadform: {row.source.raw_cells[3]}"
             if row.preview:
                 for line in row.preview['lines']:
                     name = line['quickbooks_item']['FullName']
@@ -744,6 +803,7 @@ class App:
                                 else 'Use Cancel fetch and wait for the current request to finish.' if self.connection_task == 'fetch'
                                 else 'Wait for the current operation to finish. During import, use Stop after current invoice.', parent=self.root)
             return
+        self.cancel_startup_check()
         self.close_service()
         self.root.destroy()
 

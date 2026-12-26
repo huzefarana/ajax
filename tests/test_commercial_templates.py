@@ -250,6 +250,10 @@ def test_compact_batch_import_and_duplicate_detection(compact_inputs, compact_ht
             return json.dumps({'page': 1, 'total': 1, 'records': 1, 'rows': [{'id': source.source_id, 'cell': cells}]})
         def details(self, identity): return 'synthetic-detail'
         def invoice_report(self, identity): return compact_html
+        def payment(self, source):
+            from decimal import Decimal
+            from salesflo_qb.salesflo.payments import Payment
+            return Payment(Decimal(expected_total), Decimal(0))
         def close(self): pass
     service = BatchService('unused.json', qb['company_file'], review_db=tmp_path/'review.sqlite3',
                            posting_db=tmp_path/'posting.sqlite3', client_factory=Client,

@@ -1,660 +1,381 @@
 <!DOCTYPE html>
 <html lang="en">
-    <title>santex</title>
-    <meta name="keywords" content="santex"/>
-    <meta name="description" content="santex"/>
-    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <link href="../include/Stylesheets/sweetalert.css" type="text/css" rel="stylesheet"/>
-    <link href="../include/stylesheet.css" type="text/css" rel="stylesheet"/>
-    <script type="text/javascript" language="Javascript" src="../../VSF-PHP/javascript/jsFunctions.js?v=1.001"></script>
-    <script type="text/javascript" language="Javascript" src="../../VSF-PHP/javascript/jsSheet/xlsx.full.min.js"></script>
-    <script type="text/javascript" language="Javascript" src="../../VSF-PHP/javascript/jsSheet/FileSaver.js"></script>
-    <script type="text/javascript" language="Javascript" src="../../VSF-PHP/components/jQuery/jQuery.js"></script>
-    <script type="text/javascript" language="Javascript" src="../../VSF-PHP/components/jQuery/jQueryUI.js"></script>
-    <script type="text/javascript" src="../include/sweetalert.min.js"></script>
-    <link rel="stylesheet" href="../../VSF-PHP/components/jQuery/css/redmond/jQueryUI.css"/>
-    <link type="text/css" href="../include/select2/dist/css/select2.min.css" rel="stylesheet"/>
-    <link href="../include/Stylesheets/Buttons.css" type="text/css" rel="stylesheet"/>
-    <link href="../include/Stylesheets/bootstrap.min.css" type="text/css" rel="stylesheet"/>
-    <link href="../include/Stylesheets/bootstrap-theme.css" type="text/css" rel="stylesheet"/>
-    <link href="../include/Stylesheets/jquery.dataTables.min.css" type="text/css" rel="stylesheet"/>
-    <link rel="icon" href="../images/spacer.gif" type="image/x-icon"/>
-    <script src="../../VSF-PHP/javascript/html2pdf.bundle.min.js"></script>
-    <script language="JavaScript" type="text/javascript" src="../include/jquery.stickytableheaders.js"></script>
-    <script type="text/javascript" src="../include/select2/dist/js/select2.js"></script>
-    <script src="../include/AWSLambdaFunction.js?v=1.011"></script>
-    <script language="JavaScript" type="text/javascript" src="../../VSF-PHP/javascript/floatThead/jquery.floatThead.js"></script>
-    <script type="text/javascript" language="Javascript" src="../include/jsOB.js?v=5.0"></script>
-    <link media="screen" rel="stylesheet" href="../../VSF-PHP/components/jQuery/colorbox/jQueryColorbox.css"/>
-    <script language="JavaScript" type="text/javascript" src="../../VSF-PHP/components/jQuery/colorbox/jQueryColorbox.js"></script>
-    <script type="text/javascript" language="Javascript" src="../../VSF-PHP/javascript/bootstrap.min.js"></script>
-    <script type="text/javascript" language="Javascript" src="../include/jsPDF/jspdf.min.js"></script>
-    <script type="text/javascript" language="Javascript" src="../include/jsPDF/jspdf.plugin.autotable.js"></script>
-    <script type="text/javascript" language="Javascript" src="../include/JQueryCSVExport/csvExport.min.js"></script>
-    <script type="text/javascript" src="../../VSF-PHP/javascript/dataTables.min.js"></script>
-    <script type="text/javascript" src="../../VSF-PHP/javascript/jquery.number.min.js"></script>
-    <script type="text/javascript" src="../../VSF-PHP/javascript/Sortable.js"></script>
-    <script type="text/javascript" src="../../VSF-PHP/javascript/jquery.dynatable.js"></script>
-</ head>
-<body style="background-color:#ffffff;" topmargin="0" leftmargin="0">
-    <style type="text/css" media="print">
-        DIV.tableContainer {
-            OVERFLOW: visible
-        }
+ <head>
+ <title>santex</title>
+ <meta name="keywords" content="santex" />
+ <meta name="description" content="santex" />
+ <meta name="author" content="Salesflo - info@salesflo.com" />
+ <meta name="copyright" content="&copy; 2026" />
+ <meta name="robots" content="noindex">
+ <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+ 
+ <link href="../include/stylesheet.css?v=1" type="text/css" rel="stylesheet" />
+  <link href="../include/Stylesheets/sweetalert.css" type="text/css" rel="stylesheet" />
+  <link rel="stylesheet" href="../include/w3.css">
+<link rel="icon" href="https://d1c812jkb9db1x.cloudfront.net/santex/logo.png?v=1654845423" type="image/x-icon" />
+  <link href="../include/Stylesheets/Buttons.css" type="text/css" rel="stylesheet" />
+ <link href="../include/Stylesheets/Sprites.css" type="text/css" rel="stylesheet" />
+ <link rel="stylesheet" href="../include/Stylesheets/font-awesome4.6.3.min.css">
+<link href="../../VSF-PHP/components/jQuery/jqGrid/css/ui.jqgrid.css" rel="stylesheet" type="text/css" media="screen" />
+ <link rel="stylesheet" href="../../VSF-PHP/components/jQuery/MobileNumbers/css/intlTelInput.css">
+<link href="../include/Stylesheets/bootstrap.min.css" type="text/css" rel="stylesheet" />
+<link href="../../VSF-PHP/assets/css/Stylesheets/tooltip.css" type="text/css" rel="stylesheet" />
+<script src="../include/firstJSScript.js" type="text/javascript"></script>
+<script src="../../VSF-PHP/javascript/jquery3.2.1.min.js"></script>
+<script data-require="jqueryui@*" data-semver="1.10.0" src="../../VSF-PHP/javascript/moment.min.js"></script>
+<script src="../../VSF-PHP/javascript/bootstrap3.3.7.min.js"></script>
+<script data-require="jqueryui@*" data-semver="1.10.0" src="../../VSF-PHP/javascript/bootstrap-datetimepicker.min.js"></script>
+<!--<script src="../include/AWSLambdaFunction.js?v=1.011"></script> -->
 
-        TABLE > TBODY {
-            OVERFLOW: visible
-        }
+<script type="text/javascript" language="Javascript" src="../../system/Assets/jQuery.js"></script>
+           <script type="text/javascript" language="Javascript" src="../../system/Assets/jQueryUI.js"></script>
+           <script type="text/javascript" src="../include/gridviewScroll.min.js"></script> <script src="../../VSF-PHP/components/jQuery/jqGrid/js/i18n/grid.locale-en.js" type="text/javascript"></script>
+ <script src="../../VSF-PHP/components/jQuery/jqGrid/js/jquery.jqGrid.min.js" type="text/javascript"></script>
+ <script src="../../VSF-PHP/components/jQuery/jqGrid/plugins/jquery.contextmenu.js" type="text/javascript"></script>
+ <script type="text/javascript" src="../../VSF-PHP/components/jQuery/MobileNumbers/js/intlTelInput.min.js"></script>
+ <script type="text/javascript" src="../../VSF-PHP/components/jQuery/MobileNumbers/js/utils.js"></script>
+ <script data-require="jqueryui@*" data-semver="1.10.0" src="../../VSF-PHP/javascript/moment.min.js"></script>
+<script data-require="jqueryui@*" data-semver="1.10.0" src="../../VSF-PHP/javascript/bootstrap-datetimepicker.min.js"></script>
+<script src="../../VSF-PHP/components/jQuery/head.js"></script>
+<script>
+ head.js("../../VSF-PHP/javascript/jsFunctions.js?v=1.002", 
+     "../../VSF-PHP/components/jQuery/BubblePopup/jquery.bubblepopup.v2.3.1.min.js",
+     "../include/jsOB.js?v=5.1",
+     "../include/jquery.stickytableheaders.js",
+     "../include/sweetalert.min.js",
+    "../include/percircle.min.js",
+    "../include/gridviewScroll.min.js",
+     "../../VSF-PHP/components/jQuery/colorbox/jQueryColorbox.js",
+     "../../VSF-PHP/components/redactor/redactor.js");
 
-        #DontPrint {
-            display: none !important;
-        }
+    // password policy top bar
+    $(document).ready(function() 
+    {
+      
+      var yetVisited = localStorage['PasswordPolicyPopupBar'];
+      var DaysDiff = parseInt(localStorage['DaysDiff']);
+      if(DaysDiff > 0 && yetVisited != "closed") 
+      {
+        $("#PaswordPolicyAlert").show();
+        $("#DaysDiff").text(DaysDiff);
+      }
+    });
+</script>
 
-        TD {
-            HEIGHT: 14pt
-        }
+ <link media="screen" rel="stylesheet" href="../../VSF-PHP/components/jQuery/colorbox/jQueryColorbox.css" />
+ <link rel="stylesheet" href="../include/Themes/Default/jQueryUI.css" />
+ <link type="text/css" href="../include/Stylesheets/Menu.css" rel="stylesheet" />
+ <link type="text/css" href="../include/select2/dist/css/select2.min.css" rel="stylesheet" />
+ <link href="../include/Stylesheets/bootstrap.min.css" type="text/css" rel="stylesheet" />
+ <link href="../include/Stylesheets/bootstrap-datetimepicker.min.css" type="text/css" rel="stylesheet" />
 
-        THEAD {
-            DISPLAY: table-header-group
-        }
 
-        THEAD TH {
-            POSITION: static
-        }
+<script type="text/javascript" src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBvpmIXCFhqJtVNYcUtP5cmE5a0Y1HFT-4&v=3.64&libraries=drawing&callback=Function.prototype" async defer></script> 
 
-        THEAD TD {
-            POSITION: static
-        }
+   <script type="text/javascript" src="../include/croppie.js"></script>
+   <script type="text/javascript" src="../include/select2/dist/js/select2.js"></script>
 
-        TABLE TFOOT TR {
-            POSITION: static
-        }
+  
+ <link rel="stylesheet" href="../include/Stylesheets/croppie.css">
 
-        @media print {
-            #DontPrint {
-                display: none;
-            }
-        }
-    </style>
-    <table border="0" cellspacing="0" cellpadding="1" width="98%" align="center" id="PrintExportTable">
-        <tr>
-            <td align="right" valign="top">
-                <script language="JavaScript" type="text/javascript" src="../../VSF-PHP/javascript/floatThead/jquery.floatThead.js"></script>
-                <table border="0" cellspacing="0" cellpadding="1" align="right" id="DontPrint" style="display: none;">
-                    <tr>
-                        <td>
-                            <a href="javascript:window.print(); " onclick="removeStyle()">
-                                <img src="../images/icons/iconPrint.gif" border="0" alt="Print this Report" title="Print this Report">
-                            </a>
-                        </td>
-                        <td>
-                            &nbsp;<a href="javascript:window.print();" onclick="removeStyle()">Print</a>
-                        </td>
-                        <td>&nbsp;&nbsp;</td>
-                        <td style="display: none;">
-                            <a href="#noanchor" onclick="$.colorbox({href:'../reports/pages.php?page=Reports_ShowEmailReport&params=cmVwb3J0dHlwZT1PcmRlcmluZ0ludm9pY2luZ1JlcG9ydHMmcmVwb3J0PUxvYWRGb3JtUmVwb3J0JmlkPTU4NDA1NSZyZXBvcnRzX2FjY2Vzcz10cnVl', width:'550px;', height:'400px;'});">
-                                <img src="../images/icons/iconEmail.png" border="0" alt="Email Report" title="Email Report">
-                            </a>
-                        </td>
-                        <td style="display: none;">
-                            &nbsp;<a href="#noanchor" onclick="$.colorbox({href:'../reports/pages.php?page=Reports_ShowEmailReport&params=cmVwb3J0dHlwZT1PcmRlcmluZ0ludm9pY2luZ1JlcG9ydHMmcmVwb3J0PUxvYWRGb3JtUmVwb3J0JmlkPTU4NDA1NSZyZXBvcnRzX2FjY2Vzcz10cnVl', width:'550px;', height:'400px;'});">Email</a>
-                        </td>
-                        <td>&nbsp;&nbsp;</td>
-                        <td>
-                            <a id="exportBtn" href="#noanchor">
-                                <img src="../images/icons/save.gif" border="0" alt="Export this Report" title="Export this Report">Export
-                            </a>
-                        </td>
-                    </tr>
-                </table>
-                <style>
-                    thead {
-                        background-color: #2196F3 !important;
-                    }
-                </style>
-                <script type='text/javascript' language='javascript'>
-                    $("#exportBtn").click(function() {
-                        $.colorbox({
-                            href: '../reports/pages.php?page=Reports_ShowExportReport&params=cmVwb3J0dHlwZT1PcmRlcmluZ0ludm9pY2luZ1JlcG9ydHMmcmVwb3J0PUxvYWRGb3JtUmVwb3J0JmlkPTU4NDA1NSZyZXBvcnRzX2FjY2Vzcz10cnVl',
-                            width: '600px;',
-                            height: '300px;',
-                            escKey: false,
-                            overlayClose: false
-                        });
-                        $('#cboxClose').click(function() {
-                            var vtable = $("table");
-                            vtable.floatThead("destroy");
-                            $(".table-responsive").css({
-                                "width": "98%",
-                                "max-height": "450px"
-                            });
-                            $(".cardTable").css({
-                                "white-space": "nowrap",
-                                "width": "95%"
-                            })
+<link rel="stylesheet" type="text/css" href="../../VSF-PHP/components/jQuery/jQueryMultiselect/jQueryMultiselect.css" />
+<script type="text/javascript" src="../../VSF-PHP/components/jQuery/jQueryMultiselect/jQueryMultiselect.js?v=1.002"></script>
+<script type="text/javascript" src="../../VSF-PHP/components/jQuery/jQueryMultiselect/jQueryMultiselectFilter.js"></script>
 
-                            var vtable = $('.cardTable');
-                            //vtable.floatThead('destroy');
 
-                            vtable.floatThead({
-                                scrollContainer: function(vtable) {
-                                    return vtable.closest('.table-responsive');
-                                }
-                            });
-                            ;
-                        });
-                    });
+<!---- For Dyanmic Reports Start ---!>
+  <script type="text/javascript" src="../../VSF-PHP/javascript/tippy-tooltip/popper.min.js"></script>
+  <script type="text/javascript" src="../../VSF-PHP/javascript/tippy-tooltip/tippy-bundle.umd.min.js"></script>
+  <link rel="stylesheet" href="../../VSF-PHP/javascript/tippy-tooltip/scale.css"" />
+  <script type="text/javascript" src="../../VSF-PHP/javascript/Sortable.js?v=1"></script>
+  <script type="text/javascript" src="../../VSF-PHP/javascript/jquery.dynatable.js"></script>
+<!---- For Dyanmic Reports End ---!>
 
-                    $(document).ready(function() {
-                        $("body").attr("class", "BodyBackground");
-                        $("#table-main").wrap("<div class='image-container' style='width:10%;height:10%;'><div class='watermark' style='width:100%;height:100%;'></div></div>");
-                    });
 
-                    var htmlText = "";
-                    function removeStyle() {
-                        if ("LoadFormReport" == "InvoiceReport" || "LoadFormReport" == "LoadFormReport") {
-                            return true;
-                        } else if ("LoadFormReport" != "CashMemo") {
-                            var vtable = $("table");
-                            vtable.floatThead("destroy");
-                            $(".table-responsive").removeAttr("style")
-                            $("#StickyTable").removeAttr("style")
-                            $(".cardTable").removeAttr("style");
-                            $(".table-responsive").hide();
-                            var TableElementLength = document.getElementsByClassName("table-responsive").length;
-                            $("br").hide();
-                            htmlText = "";
-                            for (var i = 0; i < TableElementLength; i++) {
-                                htmlText += document.getElementsByClassName("table-responsive")[i].innerHTML;
-                                htmlText += "<br>";
-                                //if("LoadFormReport" == "DeliveryManLoadForm" && ( i > 3 || i == 0 ) )
-                                //htmlText += "<div style=\"page-break-before: always\"></div>";
-                            }
-                            $("#StickyDiv").append("<div class=\"prepended\">" + htmlText + "</div>");
-                        }
-                    }
-                    window.onafterprint = function() {
-                        $(".prepended").html("");
-                        $(".prepended").remove();
-                        $("br").show();
-                        $(".table-responsive").show();
-                        $(".table-responsive").css({
-                            "width": "98%",
-                            "max-height": "450px"
-                        });
-                        $(".cardTable").css({
-                            "white-space": "nowrap",
-                            "width": "95%"
-                        })
+<script>
 
-                        var vtable = $('.cardTable');
-                        //vtable.floatThead('destroy');
+document.addEventListener('contextmenu', (e) => e.preventDefault());
 
-                        vtable.floatThead({
-                            scrollContainer: function(vtable) {
-                                return vtable.closest('.table-responsive');
-                            }
-                        });
-                    }
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'F12' || (e.ctrlKey && e.key === 'u') || event.ctrlKey && event.shiftKey && event.key === 'I') {
+        e.preventDefault();
+    }
+});
+</script>
+</head>
+<body>
+
+<div id="PaswordPolicyAlert" style="display:none;" class="w3-container w3-orange w3-text-white">
+    <span onclick="this.parentElement.style.display='none'; localStorage['PasswordPolicyPopupBar'] = 'closed'" class="w3-closebtn" style="font-size:20px;float: right;text-decoration: none; cursor: pointer;margin: -3px 0 0px;">×</span>
+    <p style="text-align: center;margin-bottom: -1px;margin: 2px 0 0px;">Your password <span style="display:none;" id="UpperLevelPasswordChanged">was updated by an admin user and </span> will expire in <span id="DaysDiff"></span> days. <a href="../changepassword/?action=updatenewuserpassword">Click here to change password.</a> </p>
+</div>
+<div align="center" style="width:100%;height:85px;background:url(../images/template/table_bg.png) no-repeat center top;">
+ <div style="width:90%;">
+  <div style="margin-left:4px;margin-top:15px;float:left;><a href="/"><img src="https://d1c812jkb9db1x.cloudfront.net/salesflo-logo.png" height="50" width="126" alt="OB" border="0" /></a></div>
+  <div style="line-height:70px;float:right;"><img style="vertical-align:middle; height:70px; margin-top: 7px;" src="https://d1c812jkb9db1x.cloudfront.net/santex/logo.png?v=1654845423" /></div>
+ </div>
+</div>
+
+
+
+<div class="divOBTop" id="divOBTop">
+
+ <div style="clear:both;"></div>
+
+ <table border="0" cellspacing="0" cellpadding="0" width="100%" align="center">
+  <tr>
+   <td style="width:100%; padding-top:0px; margin-bottom:10px;">
+    
+                <ul id="b2w-menu" class="w3-card-2">
+                <li class="home"><a href="../home/"><i class="fa fa-tachometer fa-2x iiblue" aria-hidden="true"></i>&nbsp;Dashboard</a></li>
+                <li class="geography"><a href="../geography/"><i class="fa fa-map-marker fa-2x iiblue" aria-hidden="true"></i>&nbsp;Geography</a>
+                <ul>
+                    <li><a href="../geography/?page=Stores_RawStores">Raw Stores</a></li>
+                    <li><a href="#noanchor" onclick="jsOpenWindow('../home/showreport.php?page=VerifyStoreReport&levelType=1&report=VerifyStores', 1500,700);">Verify Stores</a></li><li><a href="#noanchor" onclick="jsOpenWindow('../home/showreport.php?page=EditStoreReport&levelType=1&report=EditStores', 1500,700);"> Store Edit Request</a></li><li><a href="#noanchor" onclick="jsOpenWindow('../home/showreport.php?page=VerifiedRejectedStoreReport&report=VerifiedRejectedStores', 1500,700);">Verified and Rejected Stores</a></li>
+                    <li><a href="../geography/?page=Stores_Tagging_Assignment">Stores Tagging Assignment</a></li>
+                    <li><a href="../geography/?page=Stores_Attributes">Stores</a></li>
+                    <li><a href="../geography/?page=Unproductive_Store_Reasons">Unproductive Store Reasons</a></li>  
+                    <li><a href="../geography/?page=Locality">Locality</a></li>
+                    <li><a href="../geography/?page=SubLocality">Sub Locality</a></li>
+                    <li><a href="#noanchor" onclick="jsOpenWindow('../home/pages.php?page=ShowVisualGeography',1600,700);">Visual Geography</a></li>
+                    <li><a href="../geography/?page=Store_Delivery_Lead_Time">Show Delivery Lead Time</a></li>
+                    <li><a href="../appusersmap/">App User Tracking</a></li>
+
+                 </ul>
+                </li>
+                    <li class="inventoryadjustment"><a href="../inventoryadjustment/"><i class="fa fa-calendar fa-2x iiblue" aria-hidden="true"></i>&nbsp;Inventory Adjustment</a>
+                        <ul><li><a href="../inventoryadjustment/?page=InventoryAdjustment">Inventory Adjustment Requisition</a></li><li><a href="../inventoryadjustment/?page=InventoryApproval">Inventory Adjustment Approval</a></li><li><a href="../inventoryadjustment/?page=InventoryReceiving">Inventory Adjustment Recieving</a></li></ul>
+                    </li>
+                 <li class="distributors"><a href="../distributors/"><i class="fa fa-user fa-2x iiblue" aria-hidden="true"></i>&nbsp;Distributors</a>
+                    <ul>
+                        <li><a href="../distributors/?page=Distributors">Distributors</a></li>
+                        <li><a href="../distributors/?page=DistributorUsers">Distributor Users</a></li>
+                        <li><a href="../distributors/?page=Supervisor">Distribution Supervisors</a></li>
+                        <li><a href="../distributors/?page=AppUsers">App Users</a></li>
+                        <li><a href="../distributors/?page=DistributorsOI">Distributors Opening Inventory</a></li>
+                        <!--<li><a href="../distributors/?page=Distributor_Targets">Targets</a></li>-->
+                        <li><a onclick="jsOpenWindow('../home/pages.php?page=DistributorAdjency',1600,700);" >Distributor Adjency</a></li>
+						<li><a href="../distributors/?page=Route_Management">Route Managment</a></li>
+                        <li><a href="../distributors/?page=PJP">PJPs</a></li>
+                        <li><a href="../distributors/?page=PJP_Management">PJP Management</a></li>
+                        <li><a href="../distributors/?page=Visual_PJP_Management">Visual PJP Management</a></li>
+                        <li><a href="../distributors/?page=VisitManagement">Visit Management</a></li>
+                        <li><a href='../distributors/?page=VisitManagementSpotSelling'>Visit Management (Spot Selling)</a></li>
+                        <li><a href="../distributors/?page=ProductivityStatus">Productivity Status</a></li>
+                        <li><a href="../distributors/?page=DistributorLocation">Distributor Location</a></li>
+                        <li><a href="../distributors/?page=DistributorHolidaysManagement">Distributor Holidays Management</a></li>
+                        <li><a href="../distributors/?page=Distributor_MinimumStock">Distributor Min: Stock</a></li>
+                        <li><a href="../distributors/?page=DistributorStockTransfer">Distributor Stock Transfer</a></li>
+                        <li><a href="../distributors/?page=DayOfStock">Days Of Stock</a></li>
+                    </ul>
+                </li>
+                <li class="credit"><a href="../credit/"><i class="fa fa-money fa-2x iiblue" aria-hidden="true"></i>&nbsp;Order to Cash</a>
+                    <ul>
+                        <li><a href="../credit/?page=Orders_Booker">Secondary Orders</a></li>
+                        <li><a href="../credit/?page=Stock_Allocation">Stock Allocation</a></li>
+                        
+                        
+                        
+                        <li><a href="../credit/?page=Distributor_Invoices">Distributor Invoices</a></li>
+                        <li><a href="../credit/?page=Distributor_LoadForms">Load Forms</a></li>
+                        <li><a href="../credit/?page=Distributor_CashSattlement">Load Form Settlement</a></li>
+                        <li><a href="../credit/?page=Distributor_LoadFormSettlementReasons">Load Form Settlement Reasons</a></li>
+                        <li><a href="../credit/?page=PaymentCollection">Payment Collection</a></li>
+                        <li><a href="../credit/?page=InvoiceSettlement">Invoice Knocking Off</a></li>
+                        <li><a href="../credit/?page=AdjustmentEntry">Adjustment Entry</a></li>
+                        <li><a href="../credit/?page=DeliverymanCreditRecoveryByCash">Deliveryman Credit Recovery</a></li>
+                            <li>
+                                <a href="../credit/?page=Store_Credit_Limit">Store Credit Limit</a>
+                            </li><li><a href="../credit/?page=RecoveryModule">Recovery Module</a></li></ul>
+                </li>
+                
+                                        <li class="assets">
+                                           <a href="../assets/" ><i class="fa fa-2x fa-dropbox iiblue" aria-hidden="true"></i> Assets </a>
+                                        <ul>
+                                            <li><a href="../assets/?page=Assets_Assets">Assets</a></li>
+                                            <li><a href="../assets/?page=Assets_AssetMovement">Asset Movement</a></li>
+                                            
+                                            <li><a href="../assets/?page=Assets_AssetReceivingMTD">Asset Receiving Manufacturer to Distributor</a></li>
+                                            <li><a href="../assets/?page=Assets_AssetRequest">Asset Request</a></li>
+
+                                        </ul>
+                                       </li>
+                    <li class="stockreplacement">
+                    <a href="../stockreplacement/">
+                        <img src="../images/stockreplacement/RPLMain.png" style="padding:0px;margin:0px" height="25px" width="30px">&nbsp;Stock Replacement</a>
+                    <ul>
+                        <li><a href="../stockreplacement/?page=Replacement_Raise">Raise Stock Replacement</a></li>
+                        <li><a href="../stockreplacement/?page=Replacement_Allocation">Stock Replacement Allocation </a></li>
+                        <li><a href="../stockreplacement/?page=Replacement_Note">Stock Replacement Note </a></li>
+                        <li><a href="../stockreplacement/?page=Replacement_Settlement">Stock Replacement Settlement </a></li>
+
+                    </ul>
+                    </li>
+                    <li class="claim"><a href="../claim/"><i class="fa fa-share-square-o fa-2x iiblue" aria-hidden="true"></i>&nbsp;Claims</a>
+                        <ul>
+                            <!-- <li><a href="../claim/?page=PromotionClaim">Promotions</a></li>
+                            <li><a href="../claim/?page=TTSClaim">Trading Terms</a></li>
+                            <li><a href="../claim/?page=DamagesClaim">Damages</a></li>
+                            <li><a href="../claim/?page=RedistributionClaim">Redistribution</a></li> -->
+
+                            <li><a href="../claim/?page=ClaimType">Claim Type</a></li>
+                            <li><a href="../claim/?page=ClaimSubType">Claim Sub Type</a></li><li><a href="../claim/?page=FreightCost">Freight Cost</a></li>
+                                
+                                <li><a href="../claim/?page=ClaimRequisition">Claim Requisition</a></li>
+                            <li><a href="../claim/?page=ClaimStatus">Claim Status</a></li>
+                            <li><a href="../claim/?page=ClaimException">Claim Exception</a></li>
+                            <li><a href="../claim/?page=ClaimVerifyException">Verify Claim Exception</a></li>
+                        </ul>
+                    </li>
+                <li class="dbr"><a href="../dbr/"><i class="fa fa-cubes fa-2x iiblue" aria-hidden="true"></i>&nbsp;Primary Orders</a>
+                    <ul><li><a href="../dbr/?page=DBR_DBR">Primary Orders</a></li>
+                        <li><a href="../dbr/?page=DBR_ApprovalStatus">Primary Order Approval Status</a></li>
+                        <li><a href="../dbr/?page=DBR_Product_Recieving">Primary Orders Receiving</a></li>
+                    </ul>
+                </li>
+                <li class="sdr"><a href="../sdr/"><i class="fa fa-chain-broken fa-2x iiblue" aria-hidden="true"></i>&nbsp;Stock Return</a>
+                    <ul>
+                    <li style="width: 197px;"><a href="../sdr/?page=SDR_SDR">Stock Damage Return</a></li>
+                    <li><a href="#noanchor" onclick="jsOpenWindow('../home/showreport.php?page=StockReturnReports&report=VerifyStockReturn', 1500,700);">SDR Return</a></li>
+                    <li><a href="../sdr/?page=Stock_ReturnAllocation">Issue Stock Return</a></li>
+                    <li><a href="../sdr/?page=SDRSattlement">SDR Settlement</a></li>
+
+                    </ul>
+                </li></li>
+                <li class="settings"><a href="../settings/"><i class="fa fa-cog fa-2x fa-fw iiblue"></i>Settings</a>
+                <ul>
+                        <li><a href="../settings/?page=Settings">System Settings</a></li>
+                </ul>
+                </li><li class="reports"><a href="../reports/?page=InventoryReports"><i class="fa fa-file-text-o fa-2x fa-fw iiblue"></i>&nbsp;Reports</a></li><li class="pulse"><a href="#noanchor" onclick="document.getElementById('frmPulseMenu').submit(); return false;"><img src="data:image/svg+xml,%3Csvg%20width=%2226%22%20height=%2232%22%20viewBox=%220%200%2026%2032%22%20fill=%22none%22%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cpath%20d=%22M4.09559%2020.5508V25.3596L4.09155%2025.3627L4.09258%2020.553L4.09559%2020.5508Z%22%20fill=%22%234DA935%22/%3E%3Cpath%20d=%22M25.9333%2012.5929L10.0425%2021.8834V20.924H8.2003L8.20377%2011.8141L5.18835%2010.0507C5.07765%209.98598%204.95208%209.95188%204.82426%209.95187C4.69643%209.95186%204.57085%209.98594%204.46014%2010.0507C4.34943%2010.1154%204.25751%2010.2085%204.19358%2010.3207C4.12965%2010.4328%204.09599%2010.56%204.09596%2010.6895V30.1457L25.3755%2017.7048C25.5654%2017.5938%2025.7231%2017.4342%2025.8327%2017.2419C25.9423%2017.0496%2026%2016.8314%2026%2016.6093V12.6312L25.9333%2012.5929Z%22%20fill=%22%235000BE%22/%3E%3Cpath%20d=%22M4.70108%200.16963C4.51109%200.0584122%204.29551%20-9.24882e-05%204.07608%201.09748e-07C3.85665%209.27077e-05%203.64112%200.0587955%203.45122%200.170174L0.0868476%202.14275L0.00459539%202.19134L15.9842%2011.5557V13.6041L8.20124%2018.1519L8.19993%2021.6822C8.19986%2021.8118%208.23347%2021.939%208.29735%2022.0513C8.36124%2022.1635%208.45316%2022.2567%208.56388%2022.3215C8.6746%2022.3863%208.80021%2022.4205%208.92809%2022.4205C9.05596%2022.4205%209.1816%2022.3864%209.29235%2022.3216L25.9333%2012.5929L4.70108%200.16963Z%22%20fill=%22%233073FF%22/%3E%3Cpath%20d=%22M16.6431%2011.9413L0.00463235%202.19078L1.23439e-08%2031.262C-2.35256e-05%2031.3916%200.0336156%2031.5188%200.0975333%2031.631C0.161451%2031.7432%200.253391%2031.8364%200.364119%2031.9011C0.474846%2031.9659%200.600461%2032%200.728322%2032C0.856183%2032%200.981772%2031.9659%201.0925%2031.9011L4.09578%2030.1447L4.09559%2020.5508L4.09578%2010.6592C4.10037%2010.5193%204.14516%2010.3838%204.22466%2010.2694C4.28906%2010.1704%204.37799%2010.0904%204.48255%2010.0372L4.48292%2010.0286C4.49906%2010.0228%204.51547%2010.0177%204.53156%2010.0115C4.55302%2010.0033%204.57446%209.99524%204.59604%209.98762C4.75502%209.93192%204.92847%209.93589%205.08481%209.99881C5.10731%2010.0075%205.12907%2010.0176%205.15071%2010.0281L13.6242%2014.9833L16.6424%2013.2191C16.7531%2013.1543%2016.8451%2013.0612%2016.909%2012.9491C16.973%2012.837%2017.0067%2012.7099%2017.0067%2012.5804C17.0068%2012.4509%2016.9732%2012.3237%2016.9094%2012.2115C16.8456%2012.0993%2016.7537%2012.0061%2016.6431%2011.9413Z%22%20fill=%22%233C3CDD%22/%3E%3C/svg%3E" alt="" style="padding: 0px;margin: 5px 0px 10px;width: 20px;height: 20px;vertical-align: middle;">&nbsp;Pulse</a>
+            <form id="frmPulseMenu" method="POST" action="https://santex.pulse.salesflo.com/core-pulse-integration/authenticate" target="_blank" style="display:none;"><input type="hidden" name="Date" value="2026-12-26" /><input type="hidden" name="UserName" value="D0191" /><input type="hidden" name="CompanyCode" value="santex" /><input type="hidden" name="ReportType" value="" /><input type="hidden" name="ReportName" value="" /><input type="hidden" name="ReportTitle" value="" /><input type="hidden" name="AuthToken" value="14DQVJuPefUsfBY2hWAXmI9DVKId/SVZfS2ceDPbiXxCw04WkzsRzSIVHGfrE0PWi3Pj1hd41A+GQxIGCcBEHA==" /></form>
+        </li><li style="float:right;"><a href="#"><i class="fa fa-universal-access fa-2x iiblue" aria-hidden="true"></i>&nbsp;D0191<img border="0" style="vertical-align:middle;" src="../images/template/down.png" /></a>
+                <ul>
+                            <li><a href="../changepassword/?action=updatenewuserpassword">Change Password</a></li>
+                <li><a href="../login/?action=logout" onclick="localStorage['PasswordPolicyPopupBar'] = 'closed'">Sign Out</a></li>
+                </ul>
+                </li></ul><script type="text/javascript">
+                var aPath = window.location.pathname.split("/");
+                pathIndex = aPath.length - 2;
+                var sPage = aPath[pathIndex];
+                jQuery("ul#b2w-menu>li."+sPage).css({"background-color":"#d3dde6"});
                 </script>
-            </td>
-        </tr>
-    </table>
-    <div id='element-to-print' style='position:relative;top: 10px'>
-        <div id='StickyDiv' style='border:1px solid;margin-left:15px;margin-right:25px;margin-bottom:15px;width:98%'>
-            <div align="center">
-                <span class="ReportTitle">Load Form [ D0191LF2740 ] - Serviced</span>
-            </div>
-            <table style="margin: 0 auto;" width="95%" cellpadding="5">
-                <tbody>
-                    <tr>
-                        <td>
-                            <b style="width: 100px; display: inline-block;">Deliveryman: </b>
-                            D0191OB5 Muhammad Najam [ D0191OB11 ]
-                            <br>
-                            <b style="width: 100px; display: inline-block;">PJP Name: </b>
-                            &nbsp;<br>
-                            <b style="width: 100px; display: inline-block;">Order Booker: </b>
-                        </td>
-                        <td align="right">
-                            <b style="width: 100px; display: inline-block;">For Date: </b>
-                            <span style="width: 100px; display: inline-block;">2026-12-19 </span>
-                            <br>
-                            <b style="width: 100px; display: inline-block;">PJP Date: </b>
-                            <span style="width: 100px; display: inline-block;">2026-12-18 </span>
-                            <br>
-                            <b>Settlement Date/Time: </b>Monday, December 21, 2026 8:23 am<br>
-                            <b>Print Date: </b>
-                            Wednesday, December 23, 2026 &nbsp;&nbsp;&nbsp;10:39 am
-                            <br>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-            <br/>
-            <table border="0" cellspacing="0" cellpadding="5" width="95%" align="center" class="LoadFormSKUs" style="border: 1px solid ;">
-                <thead>
-                    <tr style="background-color:#d6e6ed;">
-                        <td colspan="4" style="border-top: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:11px;"></td>
-                        <td colspan="3" style=" border-bottom: 1px solid ; border: 1px solid ;border-right: 1px solid ;  font-weight:bold; font-size:11px;text-align:center">Total Issued</td>
-                        <td colspan="3" style=" border-bottom: 1px solid ; border: 1px solid ;border-right: 1px solid ;  font-weight:bold; font-size:11px;text-align:center">Total Returned</td>
-                        <td colspan="3" style="  border-bottom: 1px solid ; border: 1px solid ;border-right: 1px solid ;  font-weight:bold; font-size:11px;text-align:center">Total Reversal</td>
-                        <td style="border-top: 1px solid ; font-weight:bold; font-size:11px;">&nbsp;</td>
-                    </tr>
-                    <tr style="background-color:#d6e6ed;">
-                        <td align="left" style=" border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; width:40%; ">SKU </td>
-                        <td align="left" style=" border-bottom: 1px solid ; font-weight:bold; border-right: 1px solid ;border-top: 1px solid ;font-size:9.5px; width:5.5%; ">SKU Manufacturer Code</td>
-                        <td align="right" style=" border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;  width:5.5%; ">Issued Units </td>
-                        <td align="right" style=" border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; width:5.5%; ">Issued Free Units</td>
-                        <td align="right" style=" border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; width:5.5%; "> Units</td>
-                        <td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-weight:bold; font-size:9.5px; width:5.5%; "> Bags</td>
-                        <td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-weight:bold; font-size:9.5px; width:5.5%; "> Cartons</td>
-                        <td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:9.5px; width:5.5%; ">Units </td>
-                        <td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-weight:bold; font-size:9.5px; width:5.5%; "> Bags</td>
-                        <td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-weight:bold; font-size:9.5px; width:5.5%; "> Cartons</td>
-                        <td align="right" style=" border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;font-size:9.5px; width:5.5%; ">Units </td>
-                        <td align="right" style="  border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; width:5.5%; ">Bags </td>
-                        <td align="right" style="   border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; width:5.5%; ">Cartons </td>
-                        <!--<td align="right" style="; border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold;border-top: 1px solid ; font-size:9.5px; width:5.5%; ">Extra Received </td>-->
-                        <td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold;border-top: 1px solid ; font-size:9.5px; width:5.5%; ">Sale </td>
-                        <!--<td align="right" style=" border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:9.5px; width:5%; ">Amount </td>-->
-                        <!--<td align="left" style=" border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:11px;">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; </td> -->
-                    </tr>
-                </thead>
-                <tr>
-                    <td style="font-size:9.5px; color:blue; " align="left">DAISY GOLD</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Daisy L10 [ 837 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">837 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">28  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">1</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">1</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr>
-                    <td style="font-size:9.5px; color:blue; " align="left">DAISY SAVER PACK</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Daisy L16 [ 908 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">908 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">4  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">4</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">4</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Daisy XL16 [ 906 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">906 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">4  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">4</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">4</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr>
-                    <td style="font-size:9.5px; color:blue; " align="left">DAISY ULTRA THIN</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Daisy L8 [ 833 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">833 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">3  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">3</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">3</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Daisy XL7 [ 835 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">835 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">19  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">19</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">19</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr>
-                    <td style="font-size:9.5px; color:blue; " align="left">TRUST CLASSIC STICK-ONS</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">RL16 [ 924 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">924 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">16  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">16</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">16</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Trust RLT 10 24 x 10 [ 603 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">603 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">1  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">1</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">1</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr>
-                    <td style="font-size:9.5px; color:blue; " align="left">TRUST CLASSIC WINGS </td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">WL16 [ 925 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">925 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">43  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">19</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">1</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">19</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">1</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">WLT10 [ 923 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">923 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">6  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">6</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">6</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr>
-                    <td style="font-size:9.5px; color:blue; " align="left">TRUST MAXI NON BREATHABLES</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">Trust MBS XL 6 pcs [ 910 ] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="left">910 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">12  &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">-&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">12</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">12</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">-</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px; " align="right">0 &nbsp;</td>
-                    <!--<td style="border-bottom: 1px solid ;border-right: 1px solid ;border-top: 1px solid ; font-size:9.5px;" align="right">0.00&nbsp;</td>-->
-                </tr>
-                <tr>
-                    <td align="right" colspan="2" style="padding-right: 45px;border-right: 1px solid ; font-weight: bold; font-size: 14px;">Total</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">136</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;border-top: 1px solid ;" align="right">84</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">2</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;border-top: 1px solid ;" align="right">84</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">2</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-</td>
-                    <td style="  font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-</td>
-                    <td style="  font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-</td>
-                    <!--<td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">0</td>-->
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">0</td>
-                    <!--<td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">0.00</td>-->
-                </tr>
-            </table>
-            <div style="margin-top: 20px;"></div>
-            <table border="0" cellspacing="0" cellpadding="5" width="95%" align="center" style="border: 1px solid ;">
-                <thead>
-                    <tr style="background-color:#d6e6ed;">
-                        <td align="left" style="border-top: 1px solid ; border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:9.5px; width:5%;">S. No#</td>
-                        <td align="left" style="border-top: 1px solid ; border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:9.5px; width:5%;">Invoice Number</td>
-                        <td align="left" style="border-top: 1px solid ; border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:9.5px; width:30%;">Store Name / Owner Name</td>
-                        <td align="left" style="  border-top: 1px solid ;border-right: 1px solid ; border-bottom: 1px solid ; font-weight:bold; font-size:9.5px; width:10%;">Sales Reversal No.</td>
-                        <td align="left" style=" display:none; border-top: 1px solid ; border-bottom: 1px solid ;border-right: 1px solid ; font-weight:bold; font-size:9.5px; width:8%;">Order Added From</td>
-                        <td align="left" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:10%;">Order Booker</td>
-                        <td align="left" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:3.5%;">Status</td>
-                        <td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:4.5%;">Issued Units</td>
-                        <td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:4.5%;">Issued Free Units</td>
-                        <td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:4.5%;">Total Issued Units</td>
-                        <td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:10%;">( Returned - Extra ) Units</td>
-                        <!--<td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:4.5%;">Extra Received</td> -->
-                        <td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:4.5%;">Sales</td>
-                        <td align="right" style="  border-top: 1px solid ;border-right: 1px solid ; border-bottom: 1px solid ; font-weight:bold; font-size:9.5px; width:4.5%;">Total Reversal</td>
-                        <td align="right" style="border-top: 1px solid ; border-bottom: 1px solid ; font-weight:bold;border-right: 1px solid ; font-size:9.5px; width:4.5%;">Amount</td>
-                    </tr>
-                </thead>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">1 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">
-                        <a href='javascript:' style='font-size:9.5px;' onclick="jsOpenWindow('../invoice_reports/?reporttype=OrderingInvoicingReports&report=InvoiceReport&id=6679710', 800,600);">INV22929</a>&nbsp;
-                    </td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">M Baby Care  Diaper - 100 Quarter Waheedabad / ABC &nbsp;</td>
-                    <td style="  border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left"></td>
-                    <td style=" display:none; border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Muhammad Najam[OB5] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Redelivered &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">35 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">- &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">35 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">35 - - &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-&nbsp;</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-0</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">0 &nbsp;</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">2 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">
-                        <a href='javascript:' style='font-size:9.5px;' onclick="jsOpenWindow('../invoice_reports/?reporttype=OrderingInvoicingReports&report=InvoiceReport&id=6679711', 800,600);">INV22930</a>&nbsp;
-                    </td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">MAA DIAPER - Abbasi Paposh / Abdul rehman &nbsp;</td>
-                    <td style="  border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left"></td>
-                    <td style=" display:none; border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Muhammad Najam[OB5] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Redelivered &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">49 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">- &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">49 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">49 - - &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-&nbsp;</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-0</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">0 &nbsp;</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">3 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">
-                        <a href='javascript:' style='font-size:9.5px;' onclick="jsOpenWindow('../invoice_reports/?reporttype=OrderingInvoicingReports&report=InvoiceReport&id=6679712', 800,600);">INV22931</a>&nbsp;
-                    </td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Nadeem Super General Store - Abbasi Paposh / Nadeem &nbsp;</td>
-                    <td style="  border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left"></td>
-                    <td style=" display:none; border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Muhammad Najam[OB5] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Redelivered &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">11 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">- &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">11 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">11 - - &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-&nbsp;</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-0</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">0 &nbsp;</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">4 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">
-                        <a href='javascript:' style='font-size:9.5px;' onclick="jsOpenWindow('../invoice_reports/?reporttype=OrderingInvoicingReports&report=InvoiceReport&id=6679713', 800,600);">INV22932</a>&nbsp;
-                    </td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Nimra Cosmetics - 100 Quarter Waheedabad / imran &nbsp;</td>
-                    <td style="  border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left"></td>
-                    <td style=" display:none; border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Muhammad Najam[OB5] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Redelivered &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">12 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">- &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">12 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">12 - - &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-&nbsp;</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-0</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">0 &nbsp;</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">5 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">
-                        <a href='javascript:' style='font-size:9.5px;' onclick="jsOpenWindow('../invoice_reports/?reporttype=OrderingInvoicingReports&report=InvoiceReport&id=6679714', 800,600);">INV22933</a>&nbsp;
-                    </td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Salman Bakers - Block A C E I J K / Zakir &nbsp;</td>
-                    <td style="  border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left"></td>
-                    <td style=" display:none; border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">&nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Muhammad Najam[OB5] &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="left">Redelivered &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">29 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">- &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">29 &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">29 - - &nbsp;</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-&nbsp;</td>
-                    <td style=" border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">-0</td>
-                    <td style="border-bottom: 1px solid ;border-right: 1px solid ; font-size:9.5px;" align="right">0 &nbsp;</td>
-                </tr>
-                <tr style="font-family:Trebuchet MS, Arial; font-size:11px;">
-                    <td style="padding-right: 10px; font-weight: bold; font-size: 10px;border-right: 1px solid ;"></td>
-                    <td align="right" style="padding-right: 10px; font-weight: bold; font-size: 14px;border-right: 1px solid ;"></td>
-                    <td align="right" style="padding-right: 10px; font-weight: bold; font-size: 14px;border-right: 1px solid ;"></td>
-                    <td align="right" style="padding-right: 10px; font-weight: bold; font-size: 14px;border-right: 1px solid ;"></td>
-                    <td align="right" style=" padding-right: 10px;border-right: 1px solid ; font-weight: bold; font-size: 14px;"></td>
-                    <td align="right" style=" display:none;padding-right: 10px;border-right: 1px solid ; font-weight: bold; font-size: 14px;"></td>
-                    <td align="right" style="padding-right: 10px; font-weight: bold;border-right: 1px solid ; font-size: 14px;">Total</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">136 &nbsp;</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-&nbsp;</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">136 &nbsp;</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">136 &nbsp;</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">-&nbsp;</td>
-                    <td style=" font-weight: bold;border-right: 1px solid ; font-size: 12px;" align="right">-0 &nbsp;</td>
-                    <td style="font-weight: bold; font-size: 12px;border-right: 1px solid ;" align="right">0 &nbsp;</td>
-                </tr>
-</ tbody></ table>
-<table width="98%" style="margin: 0 auto;">
-    <tbody>
-        <tr>
-            <td>
-                <div style="width: 100%; text-align: center; padding-top: 100px;">
-                    ----------------------------------
-                        <br>(Deliveryman Signature)
-                        
-                </div>
-            </td>
-            <td align="right">
-                <div style="width: 100%; text-align: center; padding-top: 100px;">
-                    -----------------------------------
-                        <br>(Stock Keeper Signature)
-                        
-                </div>
-            </td>
-        </tr>
-    </tbody>
-</table>
-<div style="margin-top: 50px;"></div>
-<style>
-    td,th {
-        padding: 5px;
-    }
-</style>
-<style type="text/css" media="print">
-    @page {
-        margin: 0mm;
-        /* this affects the margin in the printer settings */
-        /*margin-top: 1.0cm;
-                    margin-bottom: 0.6cm;*/
-        margin-top: 1.0cm;
-        margin-bottom: 0.6cm;
-    }
+   <div style="clear:both;"></div>
+   <div><br></div>
+   </td>
+  </tr>
+ </table>
 
-    @page :first {
-        margin-top: 0cm;
-    }
+ <div style="clear:both;"></div>
 
-    @page {
-        @bottom-center {
-            content: element(footer)
-        }
-    }
+ <div align="left" style="width:100%;"><ul class="secondarynav" id="mySecondarynav">
 
-    @media print {
-        a[href]:after {
-            content: none !important;
-        }
-    }
-</style>
-</ div><style>
-    .table-responsive {
-        font-size: 12pt;
-        //else the content adjusts its font-size just to fit the print page width: auto;
-    }
+  			<li><a  href="../credit/?page=Orders_Booker"><img src="../images/distributors/iconOrders.png" alt="Secondary Orders" title="Secondary Orders" border="0" /><br /><br /><span >Secondary Orders</span></a></li>
+			<li><a  href="../credit/?page=Stock_Allocation"><img src="../images/distributors/iconDistributorMinimumStock.png" alt="Stock Allocation" title="Stock Allocation" border="0" /><br /><br /><span >Stock Allocation</span></a></li>
+			
+            <li><a  href="../credit/?page=Distributor_Invoices"><img src="../images/distributors/iconDistInvoices.png" alt="Distributor Invoices" title="Distributor Invoices" border="0" /><br /><br /><span >Distributor Invoices</span></a></li>
+	    	<li><a  href="../credit/?page=Distributor_LoadForms"><img src="../images/distributors/iconLoadForms.png" alt="Load Forms" title="Load Forms" border="0" /><br /><br /><span >Load Forms</span></a></li>
+	    	<li><a  href="../credit/?page=Distributor_CashSattlement"><img src="../images/reports/icons/CashTransaction.png" alt="Cash Settlement" title="Cash Settlement" border="0" /><br /><br /><span >Load Form Settlement</span></a></li>
+	    	<li><a href="javascript:void(0);" style="color:grey"><img src="../images/stores/iconStoreQuestions.png" alt="Load Form Settlement Reasons" title="Load Form Settlement Reasons" style="filter: grayscale(100%); -webkit-filter: grayscale(100%); -moz-filter: grayscale(100%);" border="0" /><br /><br />Load Form Settlement Reasons</a></li>
+			<li><a  href="../credit/?page=Distributor_CashSattlement_SpotSelling"><img src="../images/reports/icons/CashTransaction.png" alt="Cash Sattlement Spot Seller" title="Cash Sattlement Spot Seller" border="0" /><br /><br /><span >Loadform Settlement &nbsp;(spot selling)<span></span></a></li>
+            <li><a style="font-weight:bold; z-index:1; transform:scale(1.1);" href="../credit/?page=PaymentCollection"><img src="../images/distributors/iconOrders.png" alt="Payment Collection" title="Payment Collection" border="0" /><br /><br /><span style="border-radius: 10px; background-color: #d3dde6; padding: 5px; border:1px solid #adb8c1;">Payment Collection</span></a></li>
+            <li><a  href="../credit/?page=InvoiceSettlement"><img src="../images/reports/icons/ChequeTransaction.png" alt="Payment Collection" title="Invoice Settlement" border="0" /><br /><br /><span >Invoice Knocking Off</span></a></li>
+             
+            <li><a href="javascript:void(0);" style="color:grey"><img src="../images/reports/icons/ChequeTransaction.png" alt="Adjustment Entry" title="Adjustment Entry" style="filter: grayscale(100%); -webkit-filter: grayscale(100%); -moz-filter: grayscale(100%);" border="0" /><br /><br />Adjustment Entry</a></li>  
+            <li><a  href="../credit/?page=DeliverymanCreditRecoveryByCash"><img src="../images/reports/icons/DeliveryMan.png" alt="Deliveryman Credit Recovery By Cash" title="Deliveryman Credit Recovery By Cash" border="0" /><br /><br /><span >Deliveryman Credit Recovery</span></a></li>
+            <li><a href="javascript:void(0);" style="color:grey"><img src="../images/stores/storeCredit.png" width="36" styles="color:#89CFF0" alt="Credit Module" title="Credit Module" style="filter: grayscale(100%); -webkit-filter: grayscale(100%); -moz-filter: grayscale(100%);" border="0" /><br /><br />Credit Module</a></li><li><a href="javascript:void(0);" style="color:grey"><img src="../images/distributors/iconOrders.png" alt="Sales Reversal" title="Sales Reversal" style="filter: grayscale(100%); -webkit-filter: grayscale(100%); -moz-filter: grayscale(100%);" border="0" /><br /><br />Sales Reversal</a></li><li><a  href="../credit/?page=RecoveryModule"><img src="../images/distributors/iconOrders.png" alt="Recovery Module" title="Recovery Module" border="0" /><br /><br /><span >Recovery Module</span></a></li> <li><a href="javascript:void(0);" style="color:grey"><img src="../images/distributors/ChequeTransaction.png" alt="Cash Realization" title="Cash Realization" style="filter: grayscale(100%); -webkit-filter: grayscale(100%); -moz-filter: grayscale(100%);" border="0" /><br /><br />Cash Realization</a></li> 	<li class="icon"><a href="javascript:void(0);" style="font-size:15px;" onclick="responsiveMenu()">☰</a></li>
+		</ul>
+    	<script>
+    	var liLength = jQuery("#mySecondarynav>li").length;
+		if( liLength < 11 ){
+		var pading = 11-liLength;
+		pading = 11+(pading*pading);
+		marginLeft = 100+pading;
+		jQuery("#mySecondarynav").css({"margin-left" : marginLeft});
+		jQuery("#mySecondarynav>li a").css({"padding-left" : pading,"padding-right":pading});}
+		</script>
+		<div style="display:inline;" >&nbsp;</div><div style="float:right;"></div>
+		
+        <table style="width:100%;" border="0" cellspacing="0" cellpadding="0">
+   <tr>
+    <td class="Box_Top_Left"></td>
+    <td valign="middle" class="Box_Top_Mid"></td>
+    <td class="Box_Top_Right"></td>
+   </tr>
+   <tr>
+    <td class="Box_Mid_Left">&nbsp;&nbsp;&nbsp;</td>
+    <td valign="top" style="background-color:#ffffff;"><div id="divContainerMain">
+		<ul class="nav nav-tabs">
+			<li class="active tabs" attributes="1"><a data-toggle="tab" style="cursor: pointer;" href="#Tabe_1">Payment Collection</a></li>
+			<li  class="tabs" attributes="2"><a data-toggle="tab" style="cursor: pointer;" href="#Tabe_2">Cheque Settlement</a></li>
+		</ul>
+			<div class="tab-content active">
+				<div  id="gridData" style="margin-top:2%">
+				</div>
+			</div>       
+		<script>
+			$(function(){
+				back = "0";
+				if( back == 0){	
+					$(".nav-tabs li:eq(0)").addClass("active");
+					$(".nav-tabs li:eq(1)").removeClass("active");
+					showGridData(1)
 
-    .cardTable {
-        white-space: no-wrap;
-        //just for the sake of this example, to make sure the content overflows width: auto;
-    }
-</style>
+				}else if( back == 1){
+					$(".nav-tabs li:eq(1)").addClass("active");
+					$(".nav-tabs li:eq(0)").removeClass("active");
+					showGridData(2)
+				}else if( back == 2){
+					$(".nav-tabs li").removeClass("active");
+					$(".nav-tabs li:eq(2)").addClass("active");
+					showGridData(3)
+				}
+			
+				$(document).on("click",".tabs",function(){
+					var AttrId = $(this).attr("attributes");
+					showGridData(AttrId)
+				})
+
+				function showGridData(attributeId){
+					$("#gridData").html("");
+					$.ajax({
+						type: "POST",
+						url : '../credit/attributes.php' ,
+						data : {attribute: attributeId,module:"Store_Credit_Recovery"},
+						beforeSend: function(){
+							$("#gridData").html("<div id='loader' style='text-align:center'><img src='../images/loading.gif' /><br /><br /><span style='color:green;'>Please Wait...</span></div>");
+						},
+						success: function(res){
+							$("#gridData").html(res);
+						}
+					});
+				}
+			});
+		</script></div></td>
+    <td class="Box_Mid_Right">&nbsp;&nbsp;&nbsp;&nbsp;</td>
+   </tr>
+   <tr>
+    <td class="Box_Bottom_Left"></td>
+    <td class="Box_Bottom_Mid"></td>
+    <td class="Box_Bottom_Right"></td>
+   </tr>
+  </table>  <br />
+ </div>
+</div>
+<div id="divAccessDenied" title="Access Denied" style="display:none;" align="center"><br /><img src="../images/icons/iconCross3.png"><br /><br />Sorry, Access Denied...</span></div>
+<div class="VergeINBottom" style="background:url(../images/template/bgBottom.png) repeat-x;" align="center">
+ <div class="VergeINMain" style="width:90%;" align="center">
+  <div style="height:50px;"></div>
+   <div align="center" class="VergeINBottomText">
+    <a href="#noanchor" onclick="#">Terms &amp; Conditions</a>&nbsp;|&nbsp;
+    <a href="#noanchor" onclick="#">Privacy Policy</a>&nbsp;|&nbsp;
+    <a href="#">Contact Us</a>
+    <br />
+    &copy;&nbsp;2026 - <a href="http://www.salesflo.com" target="_blank">salesflo.com</a> - Developed by <a href="http://salesflo.com" target="_blank">Salesflo</a>
+   </div> 
+  </div>
+ </div>
+</div>
+</body>
+</html>
+
+

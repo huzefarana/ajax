@@ -1,5 +1,6 @@
 import copy
 from datetime import date
+from decimal import Decimal
 import json
 from threading import Event
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, filter_dates,
 from salesflo_qb.domain import DataError, FetchCancelled
 from salesflo_qb.quickbooks.transactions import parse_invoice
 from salesflo_qb.salesflo.parsers import parse_list
+from salesflo_qb.salesflo.payments import Payment
 from test_invoice_preview import commercial_html, commercial_without_advance_tax, preview_inputs, posting_response
 
 
@@ -44,6 +46,9 @@ def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
         def invoice_report(self, identity):
             number = next(row['cell'][2] for row in state['rows'] if row['id'] == identity)
             return commercial_html.replace('INV-TEST',number).replace('Promo A','Promo A'+state['report_suffix'])
+        def payment(self, source):
+            amount = source.amount.quantize(Decimal('0.01'))
+            return Payment(amount, Decimal(0))
         def close(self): pass
     def inspector(**kwargs): return copy.deepcopy(state['qb'])
     service = BatchService('unused.json', qb['company_file'], review_db=tmp_path/'review.sqlite3',
@@ -95,6 +100,14 @@ def cash_setup(batch_setup):
     client = service.client_factory
 
     class CashClient(client):
+        def payment(self, source):
+            credit = state['credit'].get(source.source_id)
+            if credit is None:
+                raise DataError('Missing ledger')
+            if credit in ('0.00', '0'):
+                return Payment(Decimal('55.35'), Decimal('55.35'), 'CN' + source.source_id, '2026-11-25')
+            return Payment(Decimal('55.35'), Decimal(0))
+
         def invoice_report(self, identity):
             html = super().invoice_report(identity)
             amount = state['credit'].get(identity)
@@ -126,9 +139,25 @@ def test_bulk_cash_import_tracks_members_and_blocks_individual_retry(cash_setup)
     assert all(r.status == 'Needs review' for r in rows)
 
 
+def test_individual_cash_uses_store_and_rechecks_reference(batch_setup):
+    service, state = batch_setup
+    state['reference'] = 'CN1'
+    class PaidClient(service.client_factory):
+        def payment(self, source):
+            return Payment(Decimal('55.35'), Decimal('55.35'), state['reference'], '2026-11-25')
+    service.client_factory = PaidClient
+    row, = service.fetch(date(2026, 11, 24), date(2026, 11, 24))
+    assert row.route == 'Cash' and not row.members
+    save_matches(service, row)
+    assert row.preview['customer']['quickbooks_customer']['FullName'] == 'Synthetic Store'
+    state['reference'] = 'CN2'
+    service.import_selected([row])
+    assert row.status == 'Failed' and not state['writes']
+
+
 def test_mixed_loadform_and_changed_classification(cash_setup):
     service, state = cash_setup
-    state['credit']['124'] = '1,200.00'
+    state['credit']['124'] = '55.35'
     state['qb']['customers'].append({'FullName': 'Bulk Cash', 'ListID': 'bulk', 'IsActive': 'true'})
     service.save_cash_option('bulk')
     rows = service.fetch(date(2026, 11, 24), date(2026, 11, 25))

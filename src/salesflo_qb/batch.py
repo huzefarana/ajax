@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -17,6 +17,7 @@ from .posting import SUPPORTED_PRODUCT_TYPES, candidates, company_key, desktop_w
 from .salesflo.client import Client
 from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
 from .salesflo.parsers import SessionExpired, parse_details
+from .salesflo.payments import Payment
 from .storage import Store
 from . import paths, cash
 from .posting import check_members, posting_packet
@@ -66,6 +67,7 @@ class ReviewRow:
     members: list | None = None
     cohort: tuple = ()
     blocked: bool = False
+    payment: Payment | None = None
 
     @property
     def amount(self):
@@ -136,7 +138,9 @@ class BatchService:
             initialize_data()
         self.review_db = Path(review_db) if review_db is not None else paths.review_db()
         self.posting_db = Path(posting_db) if posting_db is not None else paths.posting_db()
-        self.client_factory = client_factory or (lambda: Client(Config.read(self.config_file)))
+        self.client_factory = client_factory
+        self._salesflo = None
+        self.session_warning = ''
         if inspector is None:
             from .quickbooks.reader import QuickBooksReader
             inspector = QuickBooksReader()
@@ -148,7 +152,43 @@ class BatchService:
         self._hydrated_ids = set()
         self._header_snapshot = False
 
+    def close_salesflo(self):
+        if self._salesflo is not None:
+            self._salesflo.close()
+            self._salesflo = None
+
+    @contextmanager
+    def salesflo_client(self, stop=None):
+        self.session_warning = ''
+        if self.client_factory is not None:
+            with closing(self.client_factory()) as client:
+                client.stop = stop
+                yield client
+            return
+        try:
+            config = Config.read(self.config_file)
+            if self._salesflo is None or self._salesflo.config != config:
+                self.close_salesflo()
+                self._salesflo = Client(config)
+            client = self._salesflo
+            client.stop = stop
+            try:
+                yield client
+            finally:
+                # Reuse the connection, never evidence from a previous operation.
+                client.ledgers = None
+                client.stop = None
+        except Exception:
+            self.close_salesflo()
+            raise
+        try:
+            client.save_refresh(self.config_file)
+        except (DataError, OSError):
+            # A save failure must never turn a completed import into a failed one.
+            self.session_warning = 'Could not save the refreshed Salesflo session. You may need to reconnect.'
+
     def close(self):
+        self.close_salesflo()
         close = getattr(self.inspector, 'close', None)
         if close:
             close()
@@ -230,8 +270,14 @@ class BatchService:
         check_fetch_cancelled(stop)
         html = client.invoice_report(source.source_id)
         report = parse_commercial(html)
-        route = cash.classify(html, source, report) if self.cash_id else ''
-        return ReviewRow(source, invoice, report, route=route)
+        check_fetch_cancelled(stop)
+        row = ReviewRow(source, invoice, report)
+        row.payment = client.payment(source)
+        try:
+            row.route = cash.classify(html, source, report, row.payment)
+        except DataError as error:
+            row.blocked, row.reason = True, str(error)
+        return row
 
     def preview_row(self, row, qb, store):
         if store.cash_customer(company_key(self.company_file)) != self.cash_id:
@@ -283,9 +329,7 @@ class BatchService:
         progress('Checking QuickBooks company…')
         self.connect()
         check_fetch_cancelled(stop)
-        client = self.client_factory()
-        try:
-            client.stop = stop
+        with self.salesflo_client(stop) as client:
             progress('Reading Salesflo invoice dates…')
             sources, _ = list_sources(client, max_pages=100, rows=100, stop=stop)
             with self.store(self.review_db) as store:
@@ -305,8 +349,6 @@ class BatchService:
                 except DataError as error:
                     row.reason = str(error)
                 rows.append(row)
-        finally:
-            client.close()
         check_fetch_cancelled(stop)
         self.rows = cash.partition(rows, listed, self.cash_id) if self.cash_id else rows
         try:
@@ -426,7 +468,9 @@ class BatchService:
 
     def create_missing_records(self, row, margin, template_id, *, creator=None):
         from .quickbooks.catalog import create_missing, desktop_create
-        if row.route == 'Cash':
+        if row.blocked:
+            raise DataError(row.reason)
+        if row.members:
             raise DataError('Use Match customer / items to select existing items for this cash loadform.')
         if row not in self.rows:
             raise DataError('Choose an invoice from the current fetch.')
@@ -458,12 +502,17 @@ class BatchService:
             source = current.get(row.source.key)
             if source is None:
                 raise DataError('Invoice is no longer listed in Salesflo; fetch again.')
-            return self.read_row(client, source)
+            fresh = self.read_row(client, source)
+            if fresh.blocked:
+                raise DataError(fresh.reason)
+            return fresh
         key = cash.load_key(row.members[0].source)
         sources = [s for s in current.values() if cash.load_key(s) == key]
         if tuple(sorted(s.key for s in sources)) != row.cohort:
             raise DataError('Loadform membership changed. Fetch again.')
         cohort = [self.read_row(client, s) for s in sources]
+        if any(r.blocked for r in cohort):
+            raise DataError('Loadform payment evidence needs review. Fetch again.')
         if {r.source.key for r in cohort if r.route == 'Cash'} != {r.source.key for r in row.members}:
             raise DataError('Cash classification changed. Fetch again.')
         return cash.group_row(cohort, self.cash_id)
@@ -474,9 +523,9 @@ class BatchService:
             raise DataError('Select one or more distinct ready invoices')
         if any(r not in self.rows or r.status not in SELECTABLE or not r.reviewed_hash for r in selected):
             raise DataError('Only invoices from the current ready preview can be imported')
-        client = self.client_factory()
         stopped = False
-        try:
+        expired = None
+        with self.salesflo_client() as client:
             progress('Rechecking Salesflo before importing selected invoices…')
             sources, _ = list_sources(client, max_pages=100, rows=100)
             current = {s.key: s for s in sources}
@@ -511,10 +560,12 @@ class BatchService:
                         uncertain = state and state['state'] in ('posting', 'outcome_unknown')
                         row.status, row.reason, row.selected = 'Outcome unknown' if uncertain else 'Failed', str(error), False
                         stopped = bool(uncertain or isinstance(error, SessionExpired) or 'posting stopped' in str(error))
+                        if isinstance(error, SessionExpired):
+                            expired = error
                     except (OSError, sqlite3.Error):
                         row.status, row.reason, row.selected = 'Needs review', 'Local storage failed. Reconcile this invoice before retrying; remaining invoices were stopped.', False
                         stopped = True
                     progress(f"{row.source.invoice_number}: {row.status} — {row.reason}")
-        finally:
-            client.close()
+            if expired:
+                raise expired
         return self.rows
