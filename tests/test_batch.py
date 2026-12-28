@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, filter_dates, parse_date
+from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, parse_date
 from salesflo_qb.domain import DataError, FetchCancelled
 from salesflo_qb.quickbooks.transactions import parse_invoice
 from salesflo_qb.salesflo.parsers import parse_list
@@ -27,12 +27,14 @@ def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
                                              ('124', 'INV-OTHER', '24 Nov 2026', '25 Nov 2026 08:39:27 PM')]:
         row = copy.deepcopy(original)
         row['id'] = row['cell'][0] = identity
-        for index, value in {1:'Synthetic Distributor', 2:number, 5:'Synthetic Store', 6:'NTEST',
+        for index, value in {1:'Synthetic Distributor', 2:number, 3:'LF'+identity, 5:'Synthetic Store', 6:'NTEST',
                              8:order, 9:created, 10:'55.355', 11:'Serviced'}.items(): row['cell'][index] = value
         rows.append(row)
     state = {'rows': rows, 'report_suffix': '', 'calls': [], 'writes': [], 'qb': qb}
+    state['settlements'] = {'LF123': '2026-11-24', 'LF124': '2026-11-25'}
     class Client:
         config = SimpleNamespace(origin='https://synthetic.invalid')
+        def settlement_window(self, start, end): return state['settlements'], start
         def list(self, page, rows): return json.dumps({'page':1,'total':1,'records':len(state['rows']),'rows':state['rows']})
         def details(self, identity):
             state['calls'].append(('details', identity))
@@ -95,6 +97,8 @@ def track_quickbooks_reads(service):
 @pytest.fixture
 def cash_setup(batch_setup):
     service, state = batch_setup
+    state['rows'][1]['cell'][3] = 'LF123'
+    state['settlements']['LF123'] = '2026-11-25'
     service.save_cash_option(state['qb']['customers'][0]['ListID'])
     state['credit'] = {'123': '0.00', '124': '0'}
     client = service.client_factory
@@ -104,6 +108,8 @@ def cash_setup(batch_setup):
             credit = state['credit'].get(source.source_id)
             if credit is None:
                 raise DataError('Missing ledger')
+            if credit == 'partial':
+                return Payment(Decimal('55.35'), Decimal('10.00'), 'CN124', '2026-11-25')
             if credit in ('0.00', '0'):
                 return Payment(Decimal('55.35'), Decimal('55.35'), 'CN' + source.source_id, '2026-11-25')
             return Payment(Decimal('55.35'), Decimal(0))
@@ -137,6 +143,64 @@ def test_bulk_cash_import_tracks_members_and_blocks_individual_retry(cash_setup)
     rows = service.fetch(*dates)
     save_matches(service, rows[0])
     assert all(r.status == 'Needs review' for r in rows)
+
+
+def test_daily_cash_across_three_loadforms_keeps_credit_and_other_dates_separate(cash_setup):
+    service, state = cash_setup
+    template = state['rows'][0]
+    state['rows'] = []
+    for load, paid, credit in [('A', 6, 2), ('B', 3, 1), ('C', 3, 0), ('D', 1, 0)]:
+        state['settlements'][load] = '2026-11-26' if load == 'D' else '2026-11-25'
+        for index in range(paid + credit):
+            row = copy.deepcopy(template)
+            identity = str(500 + len(state['rows']))
+            row['id'] = row['cell'][0] = identity
+            row['cell'][2:4] = ['INV-' + identity, load]
+            state['credit'][identity] = '0' if index < paid else '55.35'
+            state['rows'].append(row)
+    dates = date(2026, 11, 25), date(2026, 11, 26)
+    rows = service.fetch(*dates)
+    assert len([r for r in rows if r.route == 'Credit' and not r.members]) == 3
+    group, other = [r for r in rows if r.members]
+    assert len(group.members) == 12 and len(other.members) == 1
+    assert group.source.key != other.source.key
+    save_matches(service, group)
+    assert group.payment.received == Decimal('664.20')
+    assert group.preview['customer']['quickbooks_customer']['ListID'] == service.cash_id
+    state['rows'].reverse()
+    service.import_selected([group])
+    packet, = state['writes']
+    assert packet['posting_date'] == '2026-11-25'
+    assert packet['expected_total'] == '664.20'
+    assert {m['number'] for m in packet['members']} == {'A', 'B', 'C'} | {
+        bill.source.invoice_number for bill in group.members}
+
+
+def test_daily_cash_blocks_existing_loadform_in_quickbooks(cash_setup):
+    service, state = cash_setup
+    state['rows'][1]['cell'][3] = 'LF124'
+    day = date(2026, 11, 25)
+    group, = service.fetch(day, day)
+    save_matches(service, group)
+    assert group.selected
+    state['qb']['invoices'].append(dict(memo='', source_reference='LF124', ref_number='99',
+                                       customer_id=service.cash_id, total='55.35', txn_id='prior'))
+    service.import_selected([group])
+    assert not state['writes'] and 'LF124' in group.reason
+
+
+def test_new_loadform_after_daily_preview_blocks_import(cash_setup):
+    service, state = cash_setup
+    day = date(2026, 11, 25)
+    group, = service.fetch(day, day)
+    save_matches(service, group)
+    late = copy.deepcopy(state['rows'][0])
+    late['id'] = late['cell'][0] = '125'
+    late['cell'][2:4] = ['INV-LATE', 'LF124']
+    state['rows'].append(late)
+    state['credit']['125'] = '0'
+    service.import_selected([group])
+    assert not state['writes'] and 'settlement date changed' in group.reason
 
 
 def test_individual_cash_uses_store_and_rechecks_reference(batch_setup):
@@ -198,11 +262,11 @@ def test_cash_unknown_write_reconciles_all_bills_then_holds_late_bill(cash_setup
     assert len(state['writes']) == 1
 
 
-@pytest.mark.parametrize('value', [None, '-1', 'unknown'])
+@pytest.mark.parametrize('value', [None, 'partial'])
 def test_unclassified_and_partial_loadforms_are_held(cash_setup, value):
     service, state = cash_setup
     day = date(2026, 11, 24)
-    assert 'Date range' in service.fetch(day, day)[0].reason
+    assert service.fetch(day, day) == []
     state['credit']['124'] = value
     rows = service.fetch(day, date(2026, 11, 25))
     assert len(rows) == 2 and all(r.status == 'Needs review' and not r.selected for r in rows)
@@ -375,8 +439,9 @@ def test_no_advance_tax_skips_mapping_and_imports_without_tax_line(batch_setup, 
     assert service.fetch(date(2026,11,24), date(2026,11,24))[0].status == 'Already imported'
 
 
-def test_invoice_date_is_distinct_from_order_date(batch_setup):
+def test_settlement_filter_ignores_original_invoice_and_order_dates(batch_setup):
     service,state=batch_setup
+    state['rows'][0]['cell'][9] = '23 Nov 2026 08:39:27 PM'
     rows=service.fetch(date(2026,11,24),date(2026,11,24))
     assert [r.source.source_id for r in rows]==['123']
     assert rows[0].source.business_date=='23 Nov 2026'
@@ -384,9 +449,24 @@ def test_invoice_date_is_distinct_from_order_date(batch_setup):
     assert not state['writes']
     assert parse_date('24/11/2026')==date(2026,11,24)
     with pytest.raises(DataError): service.fetch(date(2026,11,25),date(2026,11,24))
-    bad=copy.deepcopy(rows[0].source)
-    bad.created_at='invalid'
-    with pytest.raises(DataError): filter_dates([bad],date(2026,11,24),date(2026,11,25))
+    assert rows[0].source.settlement_date == '2026-11-24'
+    save_matches(service, rows[0])
+    state['settlements']['LF123'] = '2026-11-25'
+    service.import_selected(rows)
+    assert not state['writes'] and 'settlement date changed' in rows[0].reason
+
+
+def test_one_settlement_day_brings_in_entire_loadform_and_dates_qb_xml(cash_setup):
+    service, state = cash_setup
+    day = date(2026, 11, 25)
+    group, = service.fetch(day, day)
+    assert len(group.members) == 2
+    save_matches(service, group)
+    service.import_selected([group])
+    packet, = state['writes']
+    assert ET.fromstring(packet['invoice_add']).findtext('.//TxnDate') == '2026-11-25'
+    state['settlements'].clear()
+    assert service.fetch(day, day) == []
 
 
 @pytest.mark.parametrize('stage', ['before', 'pages', 'details', 'report', 'refresh'])

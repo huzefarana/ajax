@@ -66,6 +66,7 @@ class SourceInvoice:
     status: str
     raw_cells: list[Any]
     issues: list[Issue] = field(default_factory=list)
+    settlement_date: str | None = None
 
     @property
     def amount(self) -> Decimal:
@@ -125,4 +126,8 @@ class Invoice:
 
     @property
     def canonical_hash(self) -> str:
-        return digest(canonical_json(self.to_dict()))
+        # Settlement is verified separately against QuickBooks TxnDate. Keep
+        # historical invoice and loadform fingerprints stable across upgrades.
+        payload = self.to_dict()
+        payload['source'].pop('settlement_date', None)
+        return digest(canonical_json(payload))

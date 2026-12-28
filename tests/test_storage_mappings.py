@@ -171,7 +171,11 @@ def test_reports_preserve_source_dates_amounts_and_formula_safety(store, invoice
 def test_reporting_dates_explicit_and_late_entries_not_excluded(store, invoice):
     store.save(invoice)
     with pytest.raises(DataError, match="explicit"):
-        preview(store, "one", start="2026-11-13")
+        preview(store, "one", date_basis="unspecified", start="2026-11-13")
+    invoice.source.settlement_date = '2026-11-14'
+    store.save(invoice)
+    assert not preview(store, "one", end="2026-11-13")["invoices"]
+    assert len(preview(store, "one", start="2026-11-14")["invoices"]) == 1
     assert len(preview(store, "one", date_basis="created", start="2026-11-13")["invoices"]) == 1
     assert len(preview(store, "one", date_basis="business", start="2026-11-13")["invoices"]) == 0
     with pytest.raises(DataError):

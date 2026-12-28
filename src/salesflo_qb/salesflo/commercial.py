@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from bs4 import BeautifulSoup
 
 from ..domain import DataError, decimal_value, normalize
@@ -15,6 +15,7 @@ COLUMNS = ["product code/description", "bar code", "hs code", "ctn size", "ctn",
            "invoice amount", "non atl 2.50%", "net amount"]
 MONEY_COLUMNS = COLUMNS[6:]
 COMPACT_TEMPLATE = 'compact-pieces-v1'
+MAX_SETTLEMENT_ROUNDING = Decimal('0.50')
 COMPACT_COLUMNS = ['item / product name', 'sku code', 'ctn', 'pcs', 'free units',
                    't.p. per box', 'gross amount', 'total discount', 'net amount', 'n.p per box']
 
@@ -28,7 +29,7 @@ def printed_total_matches(report, amount):
     raw = printed_total_raw(report)
     printed = report_decimal(raw)
     if report.get('template') == COMPACT_TEMPLATE and '.' not in raw:
-        return printed == amount.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+        return abs(printed - amount) <= MAX_SETTLEMENT_ROUNDING
     return abs(printed - amount) <= Decimal('0.01')
 
 

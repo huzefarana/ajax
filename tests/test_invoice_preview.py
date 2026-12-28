@@ -52,7 +52,7 @@ def commercial_without_advance_tax(commercial_html):
 def preview_inputs(commercial_html):
     source = SourceInvoice('https://synthetic.invalid', 'Synthetic Distributor', '123', 'INV-TEST',
                            'Synthetic Store', 'NTEST', '24 Nov 2026', '24 Nov 2026 08:39:27 PM',
-                           '55.355', 'Serviced', [])
+                           '55.355', 'Serviced', [], settlement_date='2026-11-25')
     details = Details({'_invoice_number': 'INV-TEST', '_customer': 'Synthetic Store', '_total': '55.355'},
                       [Line('SKU00001', 'One', '2', '10', '0', '10', '18.45'),
                        Line('SKU00002', 'Two', '4', '10', '0', '10', '36.90')], '55.35')
@@ -137,7 +137,7 @@ def test_preview_joins_by_code_not_row_order_and_never_balances(preview_inputs):
     assert report['detail_footer_raw'] == '55.35'
     assert [line['amount'] for line in report['lines']] == ['20', '40', '-6.00', '1.35']
     assert not report['real_post_ready'] and report['read_only']
-    assert report['dates']['posting_date'] is None
+    assert report['dates']['posting_date'] == '2026-11-25'
     assert 'printed_total_difference' in {i['code'] for i in report['issues']}
     assert 'InvoiceAdd' not in json.dumps(report)
 
@@ -218,6 +218,7 @@ def test_live_cli_uses_both_views_and_does_not_open_database(
     class Client:
         def __init__(self, config): self.config = config
         def list(self, page, rows): calls.append('list'); return listing_text
+        def settlement_dates(self): return {cells[3]: '2026-11-25'}
         def details(self, identity): assert identity == '123'; calls.append('details'); return detail
         def invoice_report(self, identity): assert identity == '123'; calls.append('report'); return commercial_html
         def close(self): calls.append('close')
@@ -266,6 +267,27 @@ def posting_response(report, packet, *, total=None, status='0'):
             ET.SubElement(node, 'Quantity').text = line['quantity']
             ET.SubElement(node, 'Rate').text = line['rate']
     return {'result': 'response', 'response': ET.tostring(root, encoding='unicode')}
+
+
+@pytest.mark.parametrize('daily_cash', [False, True])
+def test_invoice_xml_formats_amounts_without_changing_rates(posting_report, daily_cash):
+    import xml.etree.ElementTree as ET
+    from salesflo_qb.quickbooks.transactions import invoice_add_xml
+
+    if daily_cash:
+        posting_report['cash_fingerprint'] = 'synthetic'
+        posting_report['invoice_number'] = 'CASH-2026-11-25'
+    lines = posting_report['lines']
+    for line, raw in zip(lines, ['6608', '708', '-6.5', '1.350'], strict=True):
+        line['amount'] = raw
+    lines[0]['rate'] = '3.125'
+    xml, _ = invoice_add_xml(posting_report, '2026-11-25')
+    items = ET.fromstring(xml).findall('.//InvoiceLineAdd')
+    assert [item.findtext('Amount') for item in items] == ['6608.00', '708.00', '-6.50', '1.35']
+    assert items[0].findtext('Rate') == '3.125'
+    lines[0]['amount'] = '6608.001'
+    with pytest.raises(DataError, match='requires rounding'):
+        invoice_add_xml(posting_report, '2026-11-25')
 
 
 def test_invoice_add_and_durable_idempotent_post(posting_report, store):
@@ -483,6 +505,20 @@ def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs, s
     assert prepare_post(preview, '55.36')['expected_total'] == '55.36'
     with pytest.raises(DataError, match='line/footer discrepancy'):
         parse_commercial(html.replace('<td>20.00</td>', '<td>60.00</td>'))
+
+
+def test_sap_discounts_with_separate_groups(sap_cash_memo_html):
+    html = sap_cash_memo_html.replace(
+        '<td>Discount</td><td></td><td></td><td>4.00</td>',
+        '<td>First</td><td>4%</td><td></td><td>1.00</td><tr></tr>'
+        '<td>Second group</td><td>Second</td><td>7%</td><td></td><td>3.00</td>'
+    ).replace('rowspan="2">Other Discount', 'rowspan="4">Other Discount')
+    assert parse_commercial(html)['promotions'][-2:] == [
+        {'description': 'First', 'amount_raw': '1.00'}, {'description': 'Second', 'amount_raw': '3.00'}]
+    with pytest.raises(DataError, match='promotions do not reconcile'):
+        parse_commercial(html.replace('>3.00<', '>3.01<'))
+    with pytest.raises(DataError, match='Invalid SAP cash memo promotion row'):
+        parse_commercial(html.replace('<td>Second group</td>', ''))
 
 
 @pytest.mark.parametrize('second_description,second_amount,error', [

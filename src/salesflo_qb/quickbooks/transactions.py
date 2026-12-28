@@ -67,10 +67,17 @@ def invoice_add_xml(preview, posting_date):
             ET.SubElement(node, 'Quantity').text = line['quantity']
             ET.SubElement(node, 'Rate').text = line['rate']
         else:
+            if line['kind'] == 'rounding':
+                ET.SubElement(node, 'Desc').text = 'Salesflo settlement rounding'
             if line['kind'] == 'advance_tax' and line.get('category'):
                 ET.SubElement(node, 'Desc').text = 'Advance tax (' + line['category'] + ' ' + line['rate_percent'] + '%)'
             if line['quickbooks_item']['type'] == 'NonInventory':
                 ET.SubElement(node, 'Quantity').text = '1'
             ET.SubElement(node, 'Rate').text = line['amount']
-        ET.SubElement(node, 'Amount').text = line['amount']
+        # QBXML requires two decimal places, even for whole-rupee amounts.
+        amount = decimal_value(line['amount'])
+        formatted = format(amount, '.2f')
+        if decimal_value(formatted) != amount:
+            raise DataError('QuickBooks line amount requires rounding. Review the invoice before importing.')
+        ET.SubElement(node, 'Amount').text = formatted
     return '<?xml version="1.0"?><?qbxml version="6.0"?>' + ET.tostring(root, encoding='unicode'), memo

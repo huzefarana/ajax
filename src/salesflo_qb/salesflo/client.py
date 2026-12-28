@@ -152,11 +152,20 @@ class Client:
         return self._request(self.config.detail_method,
                              {"type": "Details", "m": "Distributor_Invoices", "action": "ViewRecord", "id": source_id})
 
-    def payment(self, source):
+    def _store_ledgers(self):
         from .payments import StoreLedgers
         if self.ledgers is None:
             self.ledgers = StoreLedgers(self)
-        return self.ledgers.lookup(source)
+        return self.ledgers
+
+    def settlement_dates(self):
+        return self.settlement_window()[0]
+
+    def settlement_window(self, start=None, end=None):
+        return self._store_ledgers().settlement_window(start, end)
+
+    def payment(self, source):
+        return self._store_ledgers().lookup(source)
 
     def invoice_report(self, source_id: str):
         if not re.fullmatch(r"\d+", source_id):
@@ -172,7 +181,8 @@ class CollectionResult:
     complete: bool
 
 
-def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=100, reconciliation_passes=3):
+def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=100, reconciliation_passes=3,
+            settlements=None):
     if min(max_pages, max_invoices, rows, reconciliation_passes) < 1:
         raise DataError("Collection limits must be positive")
     found = {}
@@ -186,6 +196,9 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             page = parse_list(raw, client.config.origin, allow_empty_filtered_page=status_filtered)
             if page.number != number:
                 raise DataError("Pagination repeated or returned the wrong page")
+            if settlements is not None:
+                from .payments import attach_settlements
+                attach_settlements(page.invoices, settlements)
             if page.total > max_pages:
                 # Preserve this page's discovered records before stopping safely.
                 over_limit = True
@@ -194,7 +207,7 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             for source in page.invoices:
                 if source.key not in found and len(found) >= max_invoices:
                     raise DataError("Invoice collection limit reached; run incomplete")
-                if source.status.casefold() == 'serviced':
+                if source.status.casefold() == 'serviced' and (settlements is None or source.settlement_date):
                     store.discover(source, raw)
                 found[source.key] = source
             expected_records = max(expected_records, page.records)
@@ -240,7 +253,7 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             raise DataError("List did not stabilize or record count is incomplete; rerun collection")
         failures = 0
         for source in found.values():
-            if source.status.casefold() != 'serviced':
+            if source.status.casefold() != 'serviced' or (settlements is not None and not source.settlement_date):
                 continue
             try:
                 raw = client.details(source.source_id)
@@ -262,4 +275,5 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             with store.db:
                 store.db.execute("UPDATE sync_runs SET detail=? WHERE id=?", (f"{failures} invoices missing parsed details", run_id))
             raise DataError(f"Collection incomplete: {failures} invoice detail requests/parses failed; successful invoices retained")
-    return CollectionResult(sum(s.status.casefold() == 'serviced' for s in found.values()), 0, True)
+    return CollectionResult(sum(1 for s in found.values() if s.status.casefold() == 'serviced'
+                                and (settlements is None or s.settlement_date)), 0, True)

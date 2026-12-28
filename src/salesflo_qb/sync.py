@@ -11,9 +11,9 @@ from .storage import now
 from .validation import validate
 
 
-def preview(store, company: str, *, date_basis="unspecified", start=None, end=None):
+def preview(store, company: str, *, date_basis="settlement", start=None, end=None):
     from datetime import datetime
-    if date_basis not in ("unspecified", "business", "created"):
+    if date_basis not in ("unspecified", "business", "created", "settlement"):
         raise DataError("Invalid reporting date basis")
     if (start or end) and date_basis == "unspecified":
         raise DataError("Date filters require an explicit --date-basis")
@@ -28,9 +28,13 @@ def preview(store, company: str, *, date_basis="unspecified", start=None, end=No
     for invoice in store.invoices():
         issues = validate(invoice)
         source = invoice.source
+        if date_basis == 'settlement' and not source.settlement_date and (low or high):
+            continue
         if low or high:
             raw = source.business_date if date_basis == "business" else source.created_at
             pattern = "%d %b %Y" if date_basis == "business" else "%d %b %Y %I:%M:%S %p"
+            if date_basis == 'settlement':
+                raw, pattern = source.settlement_date, '%Y-%m-%d'
             try:
                 day = datetime.strptime(normalize(raw), pattern).date()
             except ValueError:
@@ -75,7 +79,7 @@ def export_report(report: dict, path: Path, format: str):
         path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return
     fields = ["result", "company", "source_key", "invoice_number", "customer_code", "customer_name",
-              "business_date", "created_at", "reporting_date_basis", "status", "list_total_raw",
+              "settlement_date", "business_date", "created_at", "reporting_date_basis", "status", "list_total_raw",
               "detail_total_raw", "footer_total_raw", "review_state", "real_post_ready", "lines_json", "mappings_json", "issues_json"]
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
@@ -85,6 +89,7 @@ def export_report(report: dict, path: Path, format: str):
             row = {"result": "NOT IMPORTED", "company": entry["company"], "source_key": entry["source_key"],
                    "invoice_number": source["invoice_number"], "customer_code": source["customer_code"],
                    "customer_name": source["customer_name"], "business_date": source["business_date"],
+                   "settlement_date": source.get("settlement_date") or "",
                    "created_at": source["created_at"], "reporting_date_basis": report["reporting_date_basis"],
                    "status": source["status"], "list_total_raw": source["amount_raw"],
                    "detail_total_raw": details["metadata"].get("_total", "") if details else "",

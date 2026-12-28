@@ -11,6 +11,44 @@ from ..domain import DataError, normalize
 from .commercial import report_decimal
 
 
+def settlement_dates(rows, today):
+    """Salesflo grid column 5 is the load date. Column 6 is local settlement time."""
+    dates = {}
+    for row in rows:
+        if len(row) != 7 or not isinstance(row[1], str) or not normalize(row[1]):
+            raise DataError('Invalid Salesflo loadform settlement row.')
+        load = normalize(row[1])
+        if load in dates:
+            raise DataError('Multiple settlement records for loadform ' + load + '. Check Salesflo.')
+        dates[load] = None
+        if row[6] is None or (isinstance(row[6], str) and row[6].strip() in ('', '-')):
+            continue
+        try:
+            day = datetime.strptime(row[6].strip(), '%d %b %Y %I:%M:%S %p').date()
+        except (AttributeError, ValueError):
+            raise DataError('Invalid settlement timestamp for loadform ' + load) from None
+        if day <= today:
+            dates[load] = day.isoformat()
+    return dates
+
+
+def attach_settlements(sources, dates):
+    owners = {}
+    for source in sources:
+        load = normalize(source.raw_cells[3])
+        source.settlement_date = dates.get(load) if load and load != '-' else None
+        if not source.settlement_date:
+            continue
+        if owners.setdefault(load, source.distributor) != source.distributor:
+            raise DataError('Loadform matches more than one distributor: ' + load)
+        try:
+            order = datetime.strptime(source.business_date, '%d %b %Y').date()
+        except ValueError:
+            raise DataError('Cannot verify order date for ' + source.invoice_number) from None
+        if order.isoformat() > source.settlement_date:
+            raise DataError('Settlement predates the order for ' + source.invoice_number)
+
+
 @dataclass(frozen=True)
 class Payment:
     amount: Decimal
@@ -82,7 +120,6 @@ class StoreLedgers:
     def __init__(self, client):
         self.client = client
         self.distributors = None
-        self.settlements = None
         self.stores = {}
         self.entries = {}
 
@@ -97,8 +134,8 @@ class StoreLedgers:
             raise DataError('Cannot uniquely match the invoice distributor in Payment Collection.')
         return matches[0]
 
-    def grid(self, module, conditions, **filters):
-        form = dict(_search='true' if filters else 'false', rows='100' if filters else '1000', page='1', sord='desc',
+    def grid(self, module, conditions, *, limit=100, **filters):
+        form = dict(_search='true' if filters else 'false', rows=str(limit), page='1', sord='desc',
                     sidx='StoreId' if filters else '', **filters)
         raw = self.client._request('POST', dict(type='Data', m=module, conditions=conditions), form)
         try:
@@ -111,20 +148,24 @@ class StoreLedgers:
         except (TypeError, KeyError, ValueError):
             raise DataError('Salesflo returned an invalid payment lookup.') from None
 
-    def settled(self, source, today):
-        if self.settlements is None:
-            self.settlements = self.grid('Distributor_CashSattlement', '')
-        load = normalize(source.raw_cells[3])
-        if not load or load == '-':
-            return False
-        matches = [r for r in self.settlements if len(r) == 7 and r[1] == load]
-        if len(matches) != 1:
-            return False
-        try:
-            day = datetime.strptime(matches[0][6], '%d %b %Y %I:%M:%S %p').date()
-            return datetime.strptime(source.business_date, '%d %b %Y').date() <= day <= today
-        except (TypeError, ValueError):
-            return False
+    def settlement_window(self, start=None, end=None):
+        # This grid can repeat page one and report 100 records even when it
+        # returns thousands. Expand the first page until it covers the range.
+        today = datetime.now(timezone(timedelta(hours=5))).date()
+        for limit in (1000, 2000, 4000, 8000, 16000):
+            rows = self.grid('Distributor_CashSattlement', '', limit=limit)
+            dates = settlement_dates(rows, today)
+            try:
+                opened = {normalize(r[1]): datetime.strptime(r[5], '%Y-%m-%d').date() for r in rows}
+            except (TypeError, ValueError):
+                raise DataError('Invalid Salesflo loadform creation date.') from None
+            if len(rows) < limit or (start and min(opened.values()) < start):
+                break
+        else:
+            raise DataError('Cannot verify complete Salesflo settlement history for this range.')
+        selected = {load: day for load, day in dates.items() if day
+                    and (not start or day >= start.isoformat()) and (not end or day <= end.isoformat())}
+        return selected, min((opened[load] for load in selected), default=None)
 
     def lookup(self, source):
         dist = self.distributor(source.distributor)
@@ -151,5 +192,4 @@ class StoreLedgers:
             html = self.client._request('POST', {}, form, path='/OB/home/get.php')
             self.entries[key] = parse_ledger(html, code)
         entries = self.entries[key]
-        has_cash = any(r[4] == 'Cash' and r[6] == source.invoice_number for r in entries)
-        return match_payment(entries, source.invoice_number, has_cash or self.settled(source, today))
+        return match_payment(entries, source.invoice_number, bool(source.settlement_date))

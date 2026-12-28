@@ -66,10 +66,12 @@ def plans(invoice, report, qb, store, company_file, margin, template_id):
                 for line in invoice.details.lines]
     adjustments = [dict(ListID='validation-discount', FullName='validation-discount', IsActive='true', type='Discount'),
                    dict(ListID='validation-tax', FullName='validation-tax', IsActive='true', type='OtherCharge')]
+    adjustments.append(dict(ListID='validation-rounding', FullName='validation-rounding', IsActive='true', type='OtherCharge'))
     validation_qb.update(customers=[customer], items=products + adjustments)
     preview = build_preview(invoice, report, validation_qb, company_file=company_file,
                             customer_name=customer['FullName'], item_names={line.sku: line.sku for line in invoice.details.lines},
-                            discount_name='validation-discount', advance_tax_name='validation-tax')
+                            discount_name='validation-discount', advance_tax_name='validation-tax',
+                            rounding_name='validation-rounding')
     from ..posting import prepare_post
     preview.update(source_invoice=invoice.to_dict(), quickbooks_preferences=qb.get('preferences'))
     prepare_post(preview, preview['calculated_total'])

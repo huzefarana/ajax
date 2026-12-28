@@ -6,13 +6,31 @@ import ntpath
 import re
 
 from .domain import DataError, Invoice, check_fetch_cancelled, decimal_value, digest, normalize
-from .salesflo.commercial import (COMPACT_TEMPLATE, advance_tax_info, parse_commercial,
+from .salesflo.commercial import (COMPACT_TEMPLATE, MAX_SETTLEMENT_ROUNDING, advance_tax_info, parse_commercial,
                                  printed_total_matches, printed_total_raw, report_decimal)
 from .salesflo.commercial_sap import SAP_TEMPLATE
 from .salesflo.parsers import parse_details, parse_list
 
 SUPPORTED_DISCOUNT_TYPES = frozenset(('Discount', 'NonInventory'))
 SUPPORTED_ADVANCE_TAX_TYPES = frozenset(('OtherCharge', 'NonInventory'))
+
+
+def settlement_adjustment(commercial):
+    """Compare the verified ledger with gross less discounts plus advance tax."""
+    if not commercial or 'settlement' not in commercial:
+        return Decimal('0')
+    totals = commercial['totals']
+    tax = advance_tax_info(commercial)['column']
+    base = report_decimal(totals['gross amount']) - report_decimal(totals['total discount'])
+    if tax:
+        base += report_decimal(totals[tax])
+    target = decimal_value(commercial['settlement']['amount'])
+    delta = target - base
+    if (target <= 0 or target != target.quantize(Decimal('0.01'))
+            or delta != delta.quantize(Decimal('0.01'))
+            or abs(delta) > MAX_SETTLEMENT_ROUNDING):
+        raise DataError('Settlement difference cannot be explained by rounding. Review the Salesflo bill.')
+    return delta
 
 
 def parse_item_names(values):
@@ -25,8 +43,8 @@ def parse_item_names(values):
     return result
 
 
-def list_sources(client, *, max_pages=10, rows=100, stop=None):
-    if not 1 <= rows <= 1000 or not 1 <= max_pages <= 100:
+def list_sources(client, *, max_pages=10, rows=100, stop=None, cover_from=None):
+    if not 1 <= rows <= (32000 if cover_from else 1000) or not 1 <= max_pages <= 100:
         raise DataError("Specify an invoice number, 1-100 pages and 1-1000 rows per page")
     check_fetch_cancelled(stop)
     first_raw = client.list(1, rows)
@@ -53,8 +71,21 @@ def list_sources(client, *, max_pages=10, rows=100, stop=None):
                 raise DataError("Repeated invoice in list; retry preview")
             seen.add(source.key)
             found.append(source)
-    if len(seen) > first.records or (not status_filtered and len(seen) != first.records):
+    capped = status_filtered and first.total == 1 and first.records == 100 and rows > 100
+    if (len(seen) > first.records and not capped) or (not status_filtered and len(seen) != first.records):
         raise DataError("Invoice-list record count is incomplete; retry preview")
+    if capped and cover_from and len(found) >= rows:
+        # Read past the earliest load day, including earlier invoices on that day.
+        from datetime import datetime
+        try:
+            oldest = datetime.strptime(found[-1].created_at, '%d %b %Y %I:%M:%S %p').date()
+        except ValueError:
+            raise DataError('Cannot verify the Salesflo invoice history boundary.') from None
+        if oldest >= cover_from:
+            if rows >= 32000:
+                raise DataError('Cannot verify complete loadforms for this settlement range.')
+            return list_sources(client, max_pages=max_pages, rows=min(32000, rows * 2),
+                                stop=stop, cover_from=cover_from)
     # Check pagination against every returned row before filtering. Keep a local
     # guard as well in case a server ignores its requested status constraint.
     return [source for source in found if source.status.casefold() == 'serviced'], hashes
@@ -78,7 +109,7 @@ def _select(records, name):
 
 
 def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_names,
-                  discount_name, advance_tax_name):
+                  discount_name, advance_tax_name, rounding_name=None):
     if not qb.get("read_only") or ntpath.normcase(ntpath.normpath(qb["company_file"])) != ntpath.normcase(ntpath.normpath(company_file)):
         raise DataError("The open QuickBooks company file does not match --company-file")
     source, details = invoice.source, invoice.details
@@ -184,20 +215,30 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
     printed_raw = printed_total_raw(commercial)
     if compact and not printed_total_matches(commercial, calculated):
         raise DataError('Compact invoice printed total does not match the calculated total under its rounding rule')
-    if calculated != report_decimal(printed_raw):
+    adjustment = settlement_adjustment(commercial)
+    if adjustment:
+        if not rounding_name:
+            raise DataError('Match customer/items before importing: rounding adjustment (Other Charge)')
+        item = _select(qb['items'], rounding_name)
+        if item.get('type') != 'OtherCharge' or item['ListID'] in {line['quickbooks_item']['ListID'] for line in lines}:
+            raise DataError('Select a dedicated Other Charge item for rounding, separate from advance tax.')
+        lines.append(dict(kind='rounding', quickbooks_item=item, amount=format(adjustment, '.2f')))
+    elif calculated != report_decimal(printed_raw):
         issue("printed_total_difference", f"Preview {calculated} differs from printed total {printed_raw}; no balancing adjustment added")
     if details.footer_total_raw is None or calculated != decimal_value(details.footer_total_raw):
         issue("detail_footer_difference", "Preview differs from detail-view footer")
     if compact and rounding_verification:
         issue('compact_rounding_verified', 'Compact rounding verified from precise detail lines. '
               f"Rounded line nets sum to {rounding_verification['rounded_line_net_sum']}; "
-              f"QuickBooks uses gross less invoice discount: {calculated}.")
+              f"Gross less invoice discount before settlement rounding: {calculated}.")
     if source.amount != calculated:
         issue("source_precision_difference", f"Unrounded Salesflo total {source.amount_raw} differs from preview {calculated}")
-    issue("posting_date_review", "Choose the posting date explicitly; preserve the order, creation and report dates separately")
+    if not source.settlement_date:
+        issue("posting_date_review", "A verified loadform settlement date is required before posting")
     issue("accounting_setup_review", "Review units, currency, tax codes and the account assigned to each adjustment item")
     issue("duplicate_check_not_performed", "Check for the manually entered invoice before any future import")
     issue("posting_unavailable", "This preview never posts; the separate guarded post-invoice command handles the supported single-invoice test")
+    calculated += adjustment
     return {"result": "NOT IMPORTED", "read_only": True, "real_post_ready": False,
             "company": qb["company"], "company_file": qb["company_file"],
             "source_id": source.source_id, "source_key": source.key, "invoice_number": source.invoice_number,
@@ -205,7 +246,8 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
                          "quickbooks_customer": customer},
             "dates": {"source_business_date": source.business_date, "source_created_at": source.created_at,
                       "report_date": commercial["metadata"]["date/day"],
-                      "report_order_date": commercial["metadata"].get("order date"), "posting_date": None},
+                      "report_order_date": commercial["metadata"].get("order date"),
+                      "settlement_date": source.settlement_date, "posting_date": source.settlement_date},
             "lines": lines, "calculated_total": str(calculated), "source_total_raw": source.amount_raw,
             "rounding_verification": rounding_verification,
             "detail_footer_raw": details.footer_total_raw, "commercial_report": commercial,
@@ -217,6 +259,10 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
 def live_preview(client, invoice_number, *, inspector, company_file, customer_name, item_names,
                  discount_name, advance_tax_name, max_pages=10, rows=100):
     source, list_hashes = find_source(client, invoice_number, max_pages=max_pages, rows=rows)
+    from .salesflo.payments import attach_settlements
+    attach_settlements([source], client.settlement_dates())
+    if not source.settlement_date:
+        raise DataError('No confirmed settlement for this invoice. Check Salesflo Load Form Settlement.')
     detail_raw = client.details(source.source_id)
     report_raw = client.invoice_report(source.source_id)
     invoice = Invoice(source, parse_details(detail_raw))

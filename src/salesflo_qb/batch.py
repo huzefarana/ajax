@@ -12,23 +12,30 @@ from time import monotonic
 
 from .config import Config
 from .domain import DataError, FetchCancelled, Invoice, canonical_json, check_fetch_cancelled, digest
-from .invoice_preview import SUPPORTED_ADVANCE_TAX_TYPES, SUPPORTED_DISCOUNT_TYPES, build_preview, list_sources
+from .invoice_preview import (SUPPORTED_ADVANCE_TAX_TYPES, SUPPORTED_DISCOUNT_TYPES, build_preview,
+                              list_sources, settlement_adjustment)
 from .posting import SUPPORTED_PRODUCT_TYPES, candidates, company_key, desktop_write_once, matching_lines, post_once, prepare_post
 from .salesflo.client import Client
 from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
 from .salesflo.parsers import SessionExpired, parse_details
-from .salesflo.payments import Payment
+from .salesflo.payments import Payment, attach_settlements
 from .storage import Store
 from . import paths, cash
 from .posting import check_members, posting_packet
 
 DISCOUNT = '@adjustment:discount'
 ADVANCE_TAX = '@adjustment:advance_tax'
+ROUNDING = '@adjustment:rounding'
+ADJUSTMENTS = {DISCOUNT: 'Discount', ADVANCE_TAX: 'Advance tax', ROUNDING: 'Rounding adjustment (Other Charge)'}
 SELECTABLE = {'Ready', 'Ready to reconcile'}
 
 
 def pakistan_today():
     return datetime.now(timezone(timedelta(hours=5))).date()
+
+
+def previous_working_day(today):
+    return today - timedelta(days=2 if today.weekday() == 0 else 1)
 
 
 def parse_date(raw):
@@ -38,18 +45,14 @@ def parse_date(raw):
         raise DataError('Enter dates as DD/MM/YYYY, for example 25/11/2026') from None
 
 
-def invoice_date(source):
-    # Grid column 9 is labelled Invoice Date. Column 8 is Order Date.
-    try:
-        return datetime.strptime(' '.join(source.created_at.split()), '%d %b %Y %I:%M:%S %p').date()
-    except ValueError:
-        raise DataError('Unrecognized Salesflo Invoice Date for ' + source.invoice_number) from None
-
-
-def filter_dates(sources, start, end):
-    if not isinstance(start, date) or not isinstance(end, date) or start > end:
-        raise DataError('The start date must be on or before the end date')
-    return [s for s in sources if start <= invoice_date(s) <= end]
+def settled_sources(client, start, end, stop=None):
+    dates, earliest_load = client.settlement_window(start, end)
+    check_fetch_cancelled(stop)
+    if not dates:
+        return []
+    sources, _ = list_sources(client, max_pages=100, rows=1000, stop=stop, cover_from=earliest_load)
+    attach_settlements(sources, dates)
+    return [s for s in sources if s.settlement_date and start.isoformat() <= s.settlement_date <= end.isoformat()]
 
 
 @dataclass
@@ -71,7 +74,11 @@ class ReviewRow:
 
     @property
     def amount(self):
-        return self.preview['calculated_total'] if self.preview else self.source.amount_raw
+        if self.preview:
+            return self.preview['calculated_total']
+        if self.route and self.payment:
+            return str(self.payment.amount)
+        return self.source.amount_raw
 
 
 def review_hash(preview):
@@ -93,6 +100,10 @@ def ledger_states(path, company, business_id='legacy'):
         return {r['invoice_key']: dict(r) for r in rows}
 
 
+def mapping_key(choice):
+    return choice.get('mapping_key', (choice['kind'], choice['code']))
+
+
 def required_codes(invoice, commercial=None):
     if not invoice.details:
         raise DataError('Invoice details are unavailable')
@@ -100,6 +111,8 @@ def required_codes(invoice, commercial=None):
              ('item', DISCOUNT)]
     if commercial is None or advance_tax_info(commercial)['column'] is not None:
         codes.append(('item', ADVANCE_TAX))
+    if settlement_adjustment(commercial):
+        codes.append(('item', ROUNDING))
     return codes
 
 
@@ -110,7 +123,7 @@ def mapped_preview(invoice, commercial, qb, store, company_file, cash_id=None):
         mapping = ({'list_id': cash_id, 'unit_conversion': ''} if cash_id and kind == 'customer'
                    else store.mapping(company, invoice, kind, code))
         if not mapping:
-            label = 'invoice discount' if code == DISCOUNT else 'advance tax' if code == ADVANCE_TAX else code
+            label = ADJUSTMENTS.get(code, code)
             raise DataError('Match customer/items before importing: ' + label)
         if mapping['unit_conversion'] not in ('', '1', '1.0', '1.00'):
             raise DataError('This importer supports piece quantities without unit conversion only')
@@ -122,7 +135,8 @@ def mapped_preview(invoice, commercial, qb, store, company_file, cash_id=None):
     report = build_preview(invoice, commercial, qb, company_file=company_file,
                            customer_name=resolved['customer', invoice.source.customer_code],
                            item_names={line.sku: resolved['item', line.sku] for line in invoice.details.lines},
-                           discount_name=resolved['item', DISCOUNT], advance_tax_name=resolved.get(('item', ADVANCE_TAX)))
+                           discount_name=resolved['item', DISCOUNT], advance_tax_name=resolved.get(('item', ADVANCE_TAX)),
+                           rounding_name=resolved.get(('item', ROUNDING)))
     report.update(source_invoice=invoice.to_dict(), existing_invoices=qb['invoices'], quickbooks_preferences=qb['preferences'])
     return report
 
@@ -323,19 +337,18 @@ class BatchService:
             raise
 
     def fetch(self, start, end, progress=lambda message: None, stop=None):
-        filter_dates([], start, end)
+        if not isinstance(start, date) or not isinstance(end, date) or start > end:
+            raise DataError('The start date must be on or before the end date')
         self.rows = []
         check_fetch_cancelled(stop)
         progress('Checking QuickBooks company…')
         self.connect()
         check_fetch_cancelled(stop)
         with self.salesflo_client(stop) as client:
-            progress('Reading Salesflo invoice dates…')
-            sources, _ = list_sources(client, max_pages=100, rows=100, stop=stop)
+            progress('Reading Salesflo settlement dates…')
+            sources = settled_sources(client, start, end, stop)
             with self.store(self.review_db) as store:
                 self.cash_id = store.cash_customer(company_key(self.company_file))
-            listed = sources
-            sources = filter_dates(sources, start, end)
             rows = []
             for index, source in enumerate(sources, 1):
                 progress(f'Reading invoice {index} of {len(sources)}: {source.invoice_number}')
@@ -350,7 +363,7 @@ class BatchService:
                     row.reason = str(error)
                 rows.append(row)
         check_fetch_cancelled(stop)
-        self.rows = cash.partition(rows, listed, self.cash_id) if self.cash_id else rows
+        self.rows = cash.partition(rows, sources, self.cash_id, self.business_id) if self.cash_id else rows
         try:
             if self.rows:
                 self.load_snapshot(progress)
@@ -388,7 +401,7 @@ class BatchService:
                     marker = 'Salesflo:' + row.source.key
                     verified = [r for r in matches if marker in r['memo'] and matching_lines(row.preview, r)]
                     if state and state['state'] not in ('failed', 'ready') and json.loads(state['mapping_versions']).get('cash_group'):
-                        raise DataError('Previously included in a cash loadform. Review before importing.')
+                        raise DataError('Previously included in a consolidated cash invoice. Review before importing.')
                     if state and (state['source_hash'] != row.invoice.canonical_hash or state['state'] in ('source_changed', 'needs_review')):
                         row.status, row.reason = 'Needs review', 'Source changed or requires manual review; not eligible for automatic import.'
                     elif state and state['state'] == 'imported':
@@ -415,10 +428,16 @@ class BatchService:
             raise DataError(row.reason)
         if row.members:
             choices = {}
+            multiple = len({member.source.distributor for member in row.members}) > 1
             for member in row.members:
                 for choice in self.mapping_choices(member):
                     if choice['kind'] == 'item':
-                        choices[choice['code']] = choice
+                        distributor = member.source.distributor
+                        choice['distributor'] = distributor
+                        if multiple:
+                            choice['label'] = distributor + ' — ' + choice['label']
+                            choice['mapping_key'] = ('item', choice['code'], distributor)
+                        choices[distributor, choice['code']] = choice
             return list(choices.values())
         if row.invoice is None:
             raise DataError('No valid detail lines are available to map')
@@ -433,7 +452,7 @@ class BatchService:
             if customer.get('ListID'):
                 suggestions.setdefault(('customer', previous['customer_code']), set()).add(customer['ListID'])
             for line in snapshot.get('lines', []):
-                code = line.get('source_sku') if line['kind'] == 'product' else DISCOUNT if line['kind'] == 'discount' else ADVANCE_TAX
+                code = line.get('source_sku') if line['kind'] == 'product' else '@adjustment:' + line['kind']
                 suggestions.setdefault(('item', code), set()).add(line['quickbooks_item']['ListID'])
         with self.store(self.review_db) as store:
             for kind, code in required_codes(row.invoice, row.commercial):
@@ -441,11 +460,12 @@ class BatchService:
                 records = self.qb['customers'] if kind == 'customer' else self.qb['items']
                 if code == DISCOUNT: records = [r for r in records if r.get('type') in SUPPORTED_DISCOUNT_TYPES]
                 elif code == ADVANCE_TAX: records = [r for r in records if r.get('type') in SUPPORTED_ADVANCE_TAX_TYPES]
+                elif code == ROUNDING: records = [r for r in records if r.get('type') == 'OtherCharge']
                 elif kind == 'item': records = [r for r in records if r.get('type') in SUPPORTED_PRODUCT_TYPES]
                 records = [r for r in records if r.get('IsActive') == 'true']
                 label = row.source.customer_name if kind == 'customer' else next(
                     (line.description for line in row.invoice.details.lines if line.sku == code),
-                    'Discount' if code == DISCOUNT else 'Advance tax')
+                    ADJUSTMENTS.get(code, code))
                 proposed = suggestions.get((kind, code), set())
                 list_id = mapping['list_id'] if mapping else next(iter(proposed)) if len(proposed) == 1 else None
                 choices.append({'kind': kind, 'code': code, 'label': label, 'records': records,
@@ -454,16 +474,17 @@ class BatchService:
 
     def save_mappings(self, row, values):
         choices = self.mapping_choices(row)
-        if set(values) != {(r['kind'], r['code']) for r in choices}:
+        if set(values) != {mapping_key(r) for r in choices}:
             raise DataError('Choose a QuickBooks record for every customer/item field')
         for choice in choices:
-            if values[choice['kind'], choice['code']] not in {r['ListID'] for r in choice['records']}:
+            if values[mapping_key(choice)] not in {r['ListID'] for r in choice['records']}:
                 raise DataError('Choose an active QuickBooks record from the dropdown')
         with self.store(self.review_db) as store:
             with store.db:
-                for (kind, code), list_id in values.items():
+                for choice in choices:
                     store.save_mapping(company_key(self.company_file), row.source.origin,
-                                       row.source.distributor, kind, code, list_id)
+                                       choice.get('distributor', row.source.distributor),
+                                       choice['kind'], choice['code'], values[mapping_key(choice)])
         return self.refresh()
 
     def create_missing_records(self, row, margin, template_id, *, creator=None):
@@ -471,7 +492,7 @@ class BatchService:
         if row.blocked:
             raise DataError(row.reason)
         if row.members:
-            raise DataError('Use Match customer / items to select existing items for this cash loadform.')
+            raise DataError('Use Match customer / items to select existing items for the daily cash invoice.')
         if row not in self.rows:
             raise DataError('Choose an invoice from the current fetch.')
         self.connect()
@@ -495,6 +516,7 @@ class BatchService:
         packet = posting_packet(preview, Decimal(total))
         packet['members'] = [{'marker': 'Salesflo:' + p['source_key'], 'number': p['invoice_number']}
                              for p in parts]
+        packet['members'].extend(preview['commercial_report']['loadforms'])
         return packet
 
     def reread(self, row, current, client):
@@ -506,16 +528,16 @@ class BatchService:
             if fresh.blocked:
                 raise DataError(fresh.reason)
             return fresh
-        key = cash.load_key(row.members[0].source)
-        sources = [s for s in current.values() if cash.load_key(s) == key]
+        key = cash.day_key(row.source)
+        sources = [s for s in current.values() if cash.day_key(s) == key]
         if tuple(sorted(s.key for s in sources)) != row.cohort:
-            raise DataError('Loadform membership changed. Fetch again.')
+            raise DataError('The bills for this settlement date changed. Fetch again.')
         cohort = [self.read_row(client, s) for s in sources]
         if any(r.blocked for r in cohort):
-            raise DataError('Loadform payment evidence needs review. Fetch again.')
+            raise DataError('Payment evidence for this settlement date needs review. Fetch again.')
         if {r.source.key for r in cohort if r.route == 'Cash'} != {r.source.key for r in row.members}:
             raise DataError('Cash classification changed. Fetch again.')
-        return cash.group_row(cohort, self.cash_id)
+        return cash.group_row(cohort, self.cash_id, self.business_id)
 
     def import_selected(self, selected, progress=lambda message: None, stop=None):
         self.check_business()
@@ -527,7 +549,8 @@ class BatchService:
         expired = None
         with self.salesflo_client() as client:
             progress('Rechecking Salesflo before importing selected invoices…')
-            sources, _ = list_sources(client, max_pages=100, rows=100)
+            days = [date.fromisoformat(row.source.settlement_date) for row in selected]
+            sources = settled_sources(client, min(days), max(days))
             current = {s.key: s for s in sources}
             # One ledger lock covers the whole batch, including final read/write checks.
             with self.store(self.posting_db) as ledger:
@@ -537,6 +560,10 @@ class BatchService:
                         continue
                     progress(f'Importing {index} of {len(selected)}: {row.source.invoice_number}. Complete any QuickBooks authorization prompt.')
                     try:
+                        original = row.members[0].source if row.members else row.source
+                        now = current.get(original.key)
+                        if now is None or now.settlement_date != row.source.settlement_date:
+                            raise DataError('Invoice unavailable or settlement date changed. Fetch again before importing.')
                         fresh = self.reread(row, current, client)
                         if fresh.route != row.route:
                             raise DataError('Cash classification changed. Fetch again.')

@@ -14,5 +14,6 @@ config.local.json
 *.lock
 # Real source captures contain business data. Only synthetic fixtures belong in Git.
 salesflo.html
+response.html
 tests/fixtures/salesflo_invoice_details.html
 tests/fixtures/private/

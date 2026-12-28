@@ -1,7 +1,7 @@
 """Local Windows review screen. Network and SDK work stay off the Tk event loop."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import sqlite3
@@ -11,8 +11,8 @@ from threading import Event, Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .batch import BatchService, SELECTABLE, invoice_date, pakistan_today, parse_date
-from . import paths
+from .batch import BatchService, SELECTABLE, mapping_key, pakistan_today, parse_date, previous_working_day
+from . import __version__, paths
 from .domain import DataError, FetchCancelled, decimal_value
 from .businesses import Businesses
 from .config import Config
@@ -59,7 +59,7 @@ class App:
         self.connection_task = None
         self.automatic_connection = False
         self.startup_check = None
-        root.title('Salesflo → QuickBooks | Invoice Import')
+        root.title(f'Salesflo → QuickBooks | Invoice Import v{__version__}')
         root.geometry('1240x900')
         root.minsize(1050, 820)
         root.configure(background='#f3f5f9')
@@ -92,7 +92,7 @@ class App:
         self.start_date, self.end_date = tk.StringVar(value=today), tk.StringVar(value=today)
         self.company_label = tk.StringVar(value='Connect to the QuickBooks company you want to import into.')
         self.salesflo_label = tk.StringVar(value='Salesflo session not checked. Use Connect / Reconnect Salesflo when sign-in is needed.')
-        self.status = tk.StringVar(value='1. Connect QuickBooks   2. Choose invoice dates   3. Fetch and review'
+        self.status = tk.StringVar(value='1. Connect QuickBooks   2. Choose settlement dates   3. Fetch and review'
                                    if self.business_id else 'Add a business to choose its Salesflo subdomain and QuickBooks company.')
         self.summary = tk.StringVar(value='No invoices fetched')
         self.controls = []
@@ -103,6 +103,8 @@ class App:
         heading = ttk.Frame(body)
         heading.grid(row=0, column=0, sticky='ew')
         ttk.Label(heading, text='Invoice Import', style='Title.TLabel').pack(side='left')
+        ttk.Label(heading, text=f'v{__version__}', font=('Segoe UI', 10, 'bold'),
+                  foreground='#475569', background='#e2e8f0', padding=(8, 3)).pack(side='left', padx=10)
         self.salesflo_badge = ConnectionBadge(heading, 'Salesflo')
         self.salesflo_badge.pack(side='right')
         self.quickbooks_badge = ConnectionBadge(heading, 'QuickBooks')
@@ -135,14 +137,16 @@ class App:
         self.button(setup, 'Connect / Reconnect Salesflo', self.reconnect_salesflo, compact=True).grid(row=0, column=2, padx=(10, 0), pady=(0, 4), sticky='ew')
         dates = ttk.Frame(body, padding=(0, 10))
         dates.grid(row=3, column=0, sticky='ew')
-        ttk.Label(dates, text='Invoice Date', font=('Segoe UI', 11, 'bold')).pack(side='left', padx=(0, 14))
+        ttk.Label(dates, text='Settlement Date', font=('Segoe UI', 11, 'bold')).pack(side='left', padx=(0, 10))
         for label, variable in [('From', self.start_date), ('To', self.end_date)]:
             ttk.Label(dates, text=label).pack(side='left', padx=(0, 6))
-            entry = ttk.Entry(dates, width=13, textvariable=variable)
+            entry = ttk.Entry(dates, width=11, textvariable=variable)
             entry.pack(side='left', padx=(0, 12))
             self.controls.append(entry)
-        self.button(dates, 'Today', lambda: self.choose_day(0)).pack(side='left', padx=(0, 6))
-        self.button(dates, 'Yesterday', lambda: self.choose_day(1)).pack(side='left')
+        self.button(dates, 'Today', lambda: self.choose_day(pakistan_today()), compact=True).pack(side='left', padx=(0, 6))
+        self.button(dates, 'Yesterday', lambda: self.choose_day(pakistan_today() - timedelta(days=1)), compact=True).pack(side='left')
+        self.button(dates, 'Previous working day', lambda: self.choose_day(previous_working_day(pakistan_today())),
+                    compact=True).pack(side='left', padx=6)
         self.fetch_button = self.button(dates, 'Fetch invoices', self.fetch, accent=True)
         self.fetch_button.pack(side='right')
         toolbar = ttk.Frame(body)
@@ -157,7 +161,7 @@ class App:
         columns = ('pick', 'number', 'customer', 'date', 'amount', 'payment', 'received', 'outstanding', 'status')
         self.tree = ttk.Treeview(table, columns=columns, show='headings', selectmode='browse', height=9)
         for key, title, width in [('pick', 'Select', 54), ('number', 'Salesflo invoice', 128), ('customer', 'Customer', 130),
-                                  ('date', 'Invoice Date', 98), ('amount', 'Total', 98), ('payment', 'Payment', 82),
+                                  ('date', 'Settlement Date', 124), ('amount', 'Total', 98), ('payment', 'Payment', 82),
                                   ('received', 'Received', 98), ('outstanding', 'Outstanding', 104), ('status', 'Status', 144)]:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, minwidth=width, stretch=key == 'customer',
@@ -291,8 +295,8 @@ class App:
             frame = ttk.Frame(window, padding=20)
             frame.pack(fill='both', expand=True)
             enabled = tk.BooleanVar(value=bool(saved))
-            ttk.Checkbutton(frame, text='Combine cash bills by loadform', variable=enabled).pack(anchor='w')
-            ttk.Label(frame, wraplength=460, text='Combine fully paid cash bills into one invoice per loadform for the customer below. '
+            ttk.Checkbutton(frame, text='Combine cash bills by settlement date', variable=enabled).pack(anchor='w')
+            ttk.Label(frame, wraplength=460, text='Combine fully paid cash bills from all loadforms into one invoice per settlement date for the customer below. '
                       'Credit bills always use individual customers. Turn this off to keep every bill with its own customer. '
                       'The app checks Salesflo payments in both modes and creates invoices only.').pack(pady=10)
             ttk.Label(frame, text='QuickBooks cash customer').pack(anchor='w')
@@ -353,7 +357,7 @@ class App:
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='Create missing records for ' + row.source.invoice_number,
                   font=('Segoe UI', 13, 'bold')).pack(anchor='w')
-        ttk.Label(frame, text='Saved mappings are reused. New customers start at zero balance. New SKUs use Salesflo TP and TP less the distribution margin as purchase cost. Discount and tax items are matched manually.', wraplength=580).pack(anchor='w', pady=10)
+        ttk.Label(frame, text='Saved mappings are reused. New customers start at zero balance. New SKUs use Salesflo TP and TP less the distribution margin as purchase cost. Match discount, tax and rounding items manually.', wraplength=580).pack(anchor='w', pady=10)
         config_path = Path(self.config_file.get())
         try:
             settings = json.loads(config_path.read_text(encoding='utf-8'))
@@ -409,8 +413,8 @@ class App:
             except (DataError, OSError, ValueError):
                 messagebox.showerror('Configuration could not be imported', 'The selected file could not be copied into the app data folder. Check the configuration and permissions.', parent=self.root)
 
-    def choose_day(self, days_ago):
-        value = (pakistan_today() - timedelta(days=days_ago)).strftime('%d/%m/%Y')
+    def choose_day(self, day):
+        value = day.strftime('%d/%m/%Y')
         self.start_date.set(value)
         self.end_date.set(value)
 
@@ -455,7 +459,7 @@ class App:
                         continue
                     self.status.set(value)
                     if self.connection_task == 'fetch':
-                        if value.startswith('Reading Salesflo invoice dates'):
+                        if value.startswith('Reading Salesflo settlement dates'):
                             self.quickbooks_badge.set_state('connected')
                         elif value.startswith('Reading invoice '):
                             self.salesflo_badge.set_state('connected')
@@ -576,7 +580,7 @@ class App:
             self.company_label.set('QuickBooks company: ' + qb['company']['CompanyName'])
             self.quickbooks_badge.set_state('connected')
             self.save_settings()
-            self.status.set('QuickBooks connected. Choose the Salesflo Invoice Date range, then Fetch invoices.')
+            self.status.set('QuickBooks connected. Choose settlement dates, then Fetch invoices.')
         self.work(self.service.connect, done)
         self.status.set('Checking saved QuickBooks company…' if automatic else 'Checking QuickBooks company…')
 
@@ -600,7 +604,7 @@ class App:
             start, end = parse_date(self.start_date.get()), parse_date(self.end_date.get())
             if start > end: raise DataError('From must be on or before To.')
         except DataError as error:
-            messagebox.showerror('Check invoice dates', str(error), parent=self.root)
+            messagebox.showerror('Check settlement dates', str(error), parent=self.root)
             return
         self.rows, self.service.rows, self.fetched_dates = [], [], None
         self.connection_task = 'fetch'
@@ -611,8 +615,8 @@ class App:
             self.rows, self.fetched_dates = rows, (start, end)
             self.salesflo_label.set('Salesflo connected; invoice access verified.')
             self.salesflo_badge.set_state('connected')
-            self.status.set(f'{len(rows)} review entries for Serviced bills. Ready invoices are selected; already imported bills cannot be selected.'
-                            if rows else 'No Serviced invoices for these Invoice Dates. Try another date or range.')
+            self.status.set(f'{len(rows)} review entries. QuickBooks will use each loadform’s settlement date.'
+                            if rows else 'No Serviced invoices found for these settlement dates.')
         self.work(lambda: self.service.fetch(start, end, self.report_progress, stop=self.stop), done)
 
     def render(self):
@@ -625,7 +629,7 @@ class App:
             received = f'{row.payment.received:,.2f}' if row.payment else '—'
             outstanding = f'{row.payment.outstanding:,.2f}' if row.payment else '—'
             self.tree.insert('', 'end', iid=row.source.key, values=(checkbox, row.source.invoice_number,
-                             row.source.customer_name, invoice_date(row.source).strftime('%d/%m/%Y'), amount,
+                             row.source.customer_name, date.fromisoformat(row.source.settlement_date).strftime('%d/%m/%Y'), amount,
                              row.route or 'Review', received, outstanding, row.status), tags=(row.status,))
             if row.selected: selected.append(row)
         if focused and self.tree.exists(focused):
@@ -667,7 +671,10 @@ class App:
         text = 'Select an invoice row to review its products, discount, advance tax and any issues.'
         if row:
             text = f'{row.source.invoice_number}  |  {row.source.customer_name}\n{row.status}: {row.reason}\n'
-            text += '\nInvoice Date: ' + invoice_date(row.source).strftime('%d/%m/%Y')
+            if row.source.settlement_date:
+                text += '\nSettlement / QuickBooks date: ' + date.fromisoformat(row.source.settlement_date).strftime('%d/%m/%Y')
+            if not row.members:
+                text += '  |  Original invoice date: ' + row.source.created_at
             if row.payment:
                 p = row.payment
                 text += (f'\nSalesflo ledger: {row.route or "Review"}  |  Total: {p.amount:,.2f}'
@@ -675,11 +682,13 @@ class App:
                 if p.reference:
                     text += f'\nCash received: {p.date}  |  Reference: {p.reference}'
             if row.members:
-                text += '\nCash loadform — ' + row.source.invoice_number
+                loads = sorted({bill.source.raw_cells[3] for bill in row.members})
+                text += '\nDaily cash  |  Loadforms: ' + ', '.join(loads)
                 if row.preview:
                     text += '\nQB customer: ' + row.preview['customer']['quickbooks_customer']['FullName']
-                for bill in row.members:
-                    text += (f'\n{bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
+                for bill in sorted(row.members, key=lambda b: (b.source.raw_cells[3], b.source.invoice_number)):
+                    text += (f'\n{bill.source.raw_cells[3]}  |  {bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
+                             f'  |  Invoice date: {bill.source.created_at}'
                              f'  |  Received: {bill.payment.received:,.2f} on {bill.payment.date}  |  {bill.payment.reference}')
                 text += '\n'
             elif row.route:
@@ -687,6 +696,8 @@ class App:
             if row.preview:
                 for line in row.preview['lines']:
                     name = line['quickbooks_item']['FullName']
+                    if line['kind'] == 'rounding':
+                        name += ' (settlement rounding)'
                     if line['kind'] == 'advance_tax':
                         name += ' (' + line['category'] + ' ' + line['rate_percent'] + '%)'
                     prefix = (line['quantity'] + ' × ' + line['rate'] + '  ') if line['kind'] == 'product' else ''
@@ -761,7 +772,7 @@ class App:
                 if variable.get() not in names:
                     messagebox.showerror('Choose a match', 'Select a QuickBooks record for ' + choice['code'], parent=window)
                     return
-                values[choice['kind'], choice['code']] = names[variable.get()]
+                values[mapping_key(choice)] = names[variable.get()]
             window.destroy()
             def done(rows):
                 self.rows = rows
