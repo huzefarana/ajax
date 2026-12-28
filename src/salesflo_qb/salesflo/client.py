@@ -9,6 +9,32 @@ import requests
 from ..config import Config
 from ..domain import DataError, Invoice, canonical_json, check_fetch_cancelled, digest
 from .parsers import SessionExpired, check_login, parse_details, parse_list
+from .session_store import save_session, scoped_cookies
+
+
+def check_saved_session(config_file, origin, stop):
+    """Verify invoice access with one small grid page, even for an empty account."""
+    try:
+        config = Config.read(config_file)
+    except DataError as error:
+        # Distinguish invalid settings from an unreadable or expired login.
+        Config.read(config_file, use_saved_session=False)
+        raise SessionExpired('Reconnect Salesflo to renew the saved session.') from error
+    if config.origin != origin:
+        raise DataError('Salesflo configuration does not match the selected business.')
+    if not (config.browser_cookies or config.cookies or
+            any(k.lower() in ('cookie', 'authorization') and v for k, v in config.headers.items())):
+        raise SessionExpired('Connect Salesflo to sign in.')
+    check_fetch_cancelled(stop)
+    client = Client(config)
+    client.stop = stop
+    client.timeout = (4, 6)
+    try:
+        parse_list(client.list(1, 1), origin, allow_empty_filtered_page=True)
+        check_fetch_cancelled(stop)
+        client.save_refresh(config_file)
+    finally:
+        client.close()
 
 
 class Client:
@@ -18,6 +44,7 @@ class Client:
 
     def __init__(self, config: Config, *, session=None, pause=time.sleep):
         self.config = config
+        self.timeout = config.timeout
         self.session = session or requests.Session()
         self.session.cookies.update(config.cookies)
         for cookie in config.browser_cookies:
@@ -25,11 +52,12 @@ class Client:
             self.session.cookies.set_cookie(requests.cookies.create_cookie(
                 name=cookie['name'], value=cookie['value'], domain=cookie['domain'], path=cookie['path'],
                 secure=cookie.get('secure', False), expires=int(expires) if expires > 0 else None,
-                rest={'HttpOnly': cookie.get('httpOnly', False)}))
+                rest={'HttpOnly': None} if cookie.get('httpOnly') else {}))
         self.session.headers.update(config.headers)
         self.pause = pause
         self.last_request = None
         self.stop = None
+        self.ledgers = None
 
     def _pause(self, seconds):
         if self.stop is None:
@@ -41,10 +69,36 @@ class Client:
     def close(self):
         self.session.close()
 
+    def save_refresh(self, config_file):
+        # Legacy configurations may rely on explicit headers. Only refresh
+        # sessions originally exported by the browser sign-in flow.
+        if not self.config.browser_cookies:
+            return
+        cookies = scoped_cookies([
+            dict(name=c.name, value=c.value, domain=c.domain, path=c.path,
+                 secure=c.secure, expires=c.expires if c.expires is not None else -1,
+                 httpOnly=c.has_nonstandard_attr('HttpOnly'))
+            for c in self.session.cookies
+        ], self.config.origin)
+        if cookies == self.config.browser_cookies:
+            return
+        # A separate sign-in may have replaced the session during this batch.
+        if Config.read(config_file) != self.config:
+            raise DataError('The saved Salesflo session changed during this operation.')
+        save_session(config_file, self.config.origin, cookies)
+        self.config.browser_cookies = cookies
+
     def _request(self, method: str, params: dict, form: dict | None = None, *, path="/OB/grid/") -> str:
         # Only these known endpoints are called. POST is a read operation here,
         # conditional on the locally confirmed Request Method.
-        if path not in ("/OB/grid/", "/OB/invoice_reports/"):
+        if path == '/OB/credit/attributes.php':
+            if method != 'POST' or params or form != {'attribute': '1', 'module': 'Store_Credit_Recovery'}:
+                raise DataError('Unsupported Salesflo payment lookup')
+        elif path == '/OB/home/get.php':
+            if (method != 'POST' or params or not form or form.get('type') != 'ViewStoreLedger'
+                    or set(form) != {'type', 'distid', 'storeid', 'from', 'to', 'bshow'}):
+                raise DataError('Unsupported Salesflo ledger lookup')
+        elif path not in ("/OB/grid/", "/OB/invoice_reports/"):
             raise DataError("Unsupported Salesflo read endpoint")
         for attempt in range(3):
             check_fetch_cancelled(self.stop)
@@ -58,7 +112,7 @@ class Client:
                     query.update(form or {})
                 response = self.session.request(method, self.config.origin + path, params=query,
                                                 data=form if method == "POST" else None,
-                                                timeout=self.config.timeout, verify=True, allow_redirects=False)
+                                                timeout=self.timeout, verify=True, allow_redirects=False)
                 check_fetch_cancelled(self.stop)
                 if 300 <= response.status_code < 400 or response.status_code in (401, 403):
                     raise SessionExpired("Salesflo authentication redirect/denial; renew session locally")
@@ -98,6 +152,21 @@ class Client:
         return self._request(self.config.detail_method,
                              {"type": "Details", "m": "Distributor_Invoices", "action": "ViewRecord", "id": source_id})
 
+    def _store_ledgers(self):
+        from .payments import StoreLedgers
+        if self.ledgers is None:
+            self.ledgers = StoreLedgers(self)
+        return self.ledgers
+
+    def settlement_dates(self):
+        return self.settlement_window()[0]
+
+    def settlement_window(self, start=None, end=None):
+        return self._store_ledgers().settlement_window(start, end)
+
+    def payment(self, source):
+        return self._store_ledgers().lookup(source)
+
     def invoice_report(self, source_id: str):
         if not re.fullmatch(r"\d+", source_id):
             raise DataError("Invoice report requires a numeric source ID discovered in the list")
@@ -112,7 +181,8 @@ class CollectionResult:
     complete: bool
 
 
-def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=100, reconciliation_passes=3):
+def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=100, reconciliation_passes=3,
+            settlements=None):
     if min(max_pages, max_invoices, rows, reconciliation_passes) < 1:
         raise DataError("Collection limits must be positive")
     found = {}
@@ -126,6 +196,9 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             page = parse_list(raw, client.config.origin, allow_empty_filtered_page=status_filtered)
             if page.number != number:
                 raise DataError("Pagination repeated or returned the wrong page")
+            if settlements is not None:
+                from .payments import attach_settlements
+                attach_settlements(page.invoices, settlements)
             if page.total > max_pages:
                 # Preserve this page's discovered records before stopping safely.
                 over_limit = True
@@ -134,7 +207,7 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             for source in page.invoices:
                 if source.key not in found and len(found) >= max_invoices:
                     raise DataError("Invoice collection limit reached; run incomplete")
-                if source.status.casefold() == 'serviced':
+                if source.status.casefold() == 'serviced' and (settlements is None or source.settlement_date):
                     store.discover(source, raw)
                 found[source.key] = source
             expected_records = max(expected_records, page.records)
@@ -180,7 +253,7 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             raise DataError("List did not stabilize or record count is incomplete; rerun collection")
         failures = 0
         for source in found.values():
-            if source.status.casefold() != 'serviced':
+            if source.status.casefold() != 'serviced' or (settlements is not None and not source.settlement_date):
                 continue
             try:
                 raw = client.details(source.source_id)
@@ -202,4 +275,5 @@ def collect(client: Client, store, *, max_pages=1000, max_invoices=100000, rows=
             with store.db:
                 store.db.execute("UPDATE sync_runs SET detail=? WHERE id=?", (f"{failures} invoices missing parsed details", run_id))
             raise DataError(f"Collection incomplete: {failures} invoice detail requests/parses failed; successful invoices retained")
-    return CollectionResult(sum(s.status.casefold() == 'serviced' for s in found.values()), 0, True)
+    return CollectionResult(sum(1 for s in found.values() if s.status.casefold() == 'serviced'
+                                and (settlements is None or s.settlement_date)), 0, True)

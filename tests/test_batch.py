@@ -1,5 +1,6 @@
 import copy
 from datetime import date
+from decimal import Decimal
 import json
 from threading import Event
 from types import SimpleNamespace
@@ -7,10 +8,11 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, filter_dates, parse_date
+from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, parse_date
 from salesflo_qb.domain import DataError, FetchCancelled
 from salesflo_qb.quickbooks.transactions import parse_invoice
 from salesflo_qb.salesflo.parsers import parse_list
+from salesflo_qb.salesflo.payments import Payment
 from test_invoice_preview import commercial_html, commercial_without_advance_tax, preview_inputs, posting_response
 
 
@@ -25,12 +27,14 @@ def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
                                              ('124', 'INV-OTHER', '24 Nov 2026', '25 Nov 2026 08:39:27 PM')]:
         row = copy.deepcopy(original)
         row['id'] = row['cell'][0] = identity
-        for index, value in {1:'Synthetic Distributor', 2:number, 5:'Synthetic Store', 6:'NTEST',
+        for index, value in {1:'Synthetic Distributor', 2:number, 3:'LF'+identity, 5:'Synthetic Store', 6:'NTEST',
                              8:order, 9:created, 10:'55.355', 11:'Serviced'}.items(): row['cell'][index] = value
         rows.append(row)
     state = {'rows': rows, 'report_suffix': '', 'calls': [], 'writes': [], 'qb': qb}
+    state['settlements'] = {'LF123': '2026-11-24', 'LF124': '2026-11-25'}
     class Client:
         config = SimpleNamespace(origin='https://synthetic.invalid')
+        def settlement_window(self, start, end): return state['settlements'], start
         def list(self, page, rows): return json.dumps({'page':1,'total':1,'records':len(state['rows']),'rows':state['rows']})
         def details(self, identity):
             state['calls'].append(('details', identity))
@@ -44,6 +48,9 @@ def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
         def invoice_report(self, identity):
             number = next(row['cell'][2] for row in state['rows'] if row['id'] == identity)
             return commercial_html.replace('INV-TEST',number).replace('Promo A','Promo A'+state['report_suffix'])
+        def payment(self, source):
+            amount = source.amount.quantize(Decimal('0.01'))
+            return Payment(amount, Decimal(0))
         def close(self): pass
     def inspector(**kwargs): return copy.deepcopy(state['qb'])
     service = BatchService('unused.json', qb['company_file'], review_db=tmp_path/'review.sqlite3',
@@ -90,11 +97,21 @@ def track_quickbooks_reads(service):
 @pytest.fixture
 def cash_setup(batch_setup):
     service, state = batch_setup
+    state['rows'][1]['cell'][3] = 'LF123'
+    state['settlements']['LF123'] = '2026-11-25'
     service.save_cash_option(state['qb']['customers'][0]['ListID'])
     state['credit'] = {'123': '0.00', '124': '0'}
     client = service.client_factory
 
     class CashClient(client):
+        def payment(self, source):
+            credit = state['credit'].get(source.source_id)
+            if credit is None:
+                raise DataError('Missing ledger')
+            if credit in ('0.00', '0'):
+                return Payment(Decimal('55.35'), Decimal('55.35'), 'CN' + source.source_id, '2026-11-25')
+            return Payment(Decimal('55.35'), Decimal(0))
+
         def invoice_report(self, identity):
             html = super().invoice_report(identity)
             amount = state['credit'].get(identity)
@@ -126,9 +143,25 @@ def test_bulk_cash_import_tracks_members_and_blocks_individual_retry(cash_setup)
     assert all(r.status == 'Needs review' for r in rows)
 
 
+def test_individual_cash_uses_store_and_rechecks_reference(batch_setup):
+    service, state = batch_setup
+    state['reference'] = 'CN1'
+    class PaidClient(service.client_factory):
+        def payment(self, source):
+            return Payment(Decimal('55.35'), Decimal('55.35'), state['reference'], '2026-11-25')
+    service.client_factory = PaidClient
+    row, = service.fetch(date(2026, 11, 24), date(2026, 11, 24))
+    assert row.route == 'Cash' and not row.members
+    save_matches(service, row)
+    assert row.preview['customer']['quickbooks_customer']['FullName'] == 'Synthetic Store'
+    state['reference'] = 'CN2'
+    service.import_selected([row])
+    assert row.status == 'Failed' and not state['writes']
+
+
 def test_mixed_loadform_and_changed_classification(cash_setup):
     service, state = cash_setup
-    state['credit']['124'] = '1,200.00'
+    state['credit']['124'] = '55.35'
     state['qb']['customers'].append({'FullName': 'Bulk Cash', 'ListID': 'bulk', 'IsActive': 'true'})
     service.save_cash_option('bulk')
     rows = service.fetch(date(2026, 11, 24), date(2026, 11, 25))
@@ -173,7 +206,7 @@ def test_cash_unknown_write_reconciles_all_bills_then_holds_late_bill(cash_setup
 def test_unclassified_and_partial_loadforms_are_held(cash_setup, value):
     service, state = cash_setup
     day = date(2026, 11, 24)
-    assert 'Date range' in service.fetch(day, day)[0].reason
+    assert service.fetch(day, day) == []
     state['credit']['124'] = value
     rows = service.fetch(day, date(2026, 11, 25))
     assert len(rows) == 2 and all(r.status == 'Needs review' and not r.selected for r in rows)
@@ -346,8 +379,9 @@ def test_no_advance_tax_skips_mapping_and_imports_without_tax_line(batch_setup, 
     assert service.fetch(date(2026,11,24), date(2026,11,24))[0].status == 'Already imported'
 
 
-def test_invoice_date_is_distinct_from_order_date(batch_setup):
+def test_settlement_filter_ignores_original_invoice_and_order_dates(batch_setup):
     service,state=batch_setup
+    state['rows'][0]['cell'][9] = '23 Nov 2026 08:39:27 PM'
     rows=service.fetch(date(2026,11,24),date(2026,11,24))
     assert [r.source.source_id for r in rows]==['123']
     assert rows[0].source.business_date=='23 Nov 2026'
@@ -355,9 +389,24 @@ def test_invoice_date_is_distinct_from_order_date(batch_setup):
     assert not state['writes']
     assert parse_date('24/11/2026')==date(2026,11,24)
     with pytest.raises(DataError): service.fetch(date(2026,11,25),date(2026,11,24))
-    bad=copy.deepcopy(rows[0].source)
-    bad.created_at='invalid'
-    with pytest.raises(DataError): filter_dates([bad],date(2026,11,24),date(2026,11,25))
+    assert rows[0].source.settlement_date == '2026-11-24'
+    save_matches(service, rows[0])
+    state['settlements']['LF123'] = '2026-11-25'
+    service.import_selected(rows)
+    assert not state['writes'] and 'settlement date changed' in rows[0].reason
+
+
+def test_one_settlement_day_brings_in_entire_loadform_and_dates_qb_xml(cash_setup):
+    service, state = cash_setup
+    day = date(2026, 11, 25)
+    group, = service.fetch(day, day)
+    assert len(group.members) == 2
+    save_matches(service, group)
+    service.import_selected([group])
+    packet, = state['writes']
+    assert ET.fromstring(packet['invoice_add']).findtext('.//TxnDate') == '2026-11-25'
+    state['settlements'].clear()
+    assert service.fetch(day, day) == []
 
 
 @pytest.mark.parametrize('stage', ['before', 'pages', 'details', 'report', 'refresh'])

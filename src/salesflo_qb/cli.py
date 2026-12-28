@@ -34,7 +34,7 @@ def parser():
     for command in ("preview", "dry-run"):
         report = commands.add_parser(command)
         report.add_argument("--company", required=True, help="Explicit stable target company identity; a local label until verified")
-        report.add_argument("--date-basis", choices=("unspecified", "business", "created"), default="unspecified")
+        report.add_argument("--date-basis", choices=("settlement", "unspecified", "business", "created"), default="settlement")
         report.add_argument("--start")
         report.add_argument("--end")
         if command == "dry-run":
@@ -64,7 +64,7 @@ def parser():
                                help="Prepare/check one invoice; --execute makes one guarded QuickBooks write")
     post.add_argument("--expected-total", required=True, help="Explicitly approved total, for example 31947.37")
     post.add_argument("--execute", action="store_true", help="Create once after duplicate checks; requires separate SDK write authorization")
-    commands.add_parser("gui", help="Open the invoice-date preview and Import selected desktop screen")
+    commands.add_parser("gui", help="Review and import invoices by loadform settlement date")
     migrate = commands.add_parser('migrate-data', help='Back up, verify and copy legacy saved data to per-user AppData')
     migrate.add_argument('--from', dest='source_root', type=Path, help='Legacy project/installation folder')
     return root
@@ -189,7 +189,8 @@ def main(argv=None):
             elif args.command == "fetch":
                 client = Client(config)
                 try:
-                    result = collect(client, store, max_pages=args.max_pages, max_invoices=args.max_invoices, rows=args.rows)
+                    result = collect(client, store, max_pages=args.max_pages, max_invoices=args.max_invoices,
+                                     rows=args.rows, settlements=client.settlement_dates())
                 finally:
                     client.close()
                 print(f"Collected {result.discovered} invoices. NOT IMPORTED.")

@@ -46,7 +46,7 @@ def compact_html():
 def compact_inputs(compact_html):
     source = SourceInvoice('https://synthetic.invalid', 'Synthetic Distributor', '123', 'INV-COMPACT',
                            'Synthetic Store', 'NTEST', '26 Nov 2026', '27 Nov 2026 12:32:00 PM',
-                           '1707.63265028', 'Serviced', [])
+                           '1707.63265028', 'Serviced', [], settlement_date='2026-11-27')
     specs = [('SKU00309', '2', '245.9', '409.8331694'), ('SKU00311', '1', '245.9', '204.9165847'),
              ('SKU00312', '1', '245.9', '204.9165847'), ('SKU00314', '1', '245.9', '204.9165847'),
              ('SKU00316', '2', '409.83', '683.04972678')]
@@ -242,14 +242,19 @@ def test_compact_batch_import_and_duplicate_detection(compact_inputs, compact_ht
             item['type'] = product_type
     writes = []
     source = invoice.source
-    cells = [source.source_id, source.distributor, source.invoice_number, '', '', source.customer_name,
+    cells = [source.source_id, source.distributor, source.invoice_number, 'LF1', '', source.customer_name,
              source.customer_code, '', source.business_date, source.created_at, source.amount_raw, source.status]
     class Client:
         config = SimpleNamespace(origin=source.origin)
+        def settlement_window(self, start, end): return {'LF1': '2026-11-27'}, start
         def list(self, page, rows):
             return json.dumps({'page': 1, 'total': 1, 'records': 1, 'rows': [{'id': source.source_id, 'cell': cells}]})
         def details(self, identity): return 'synthetic-detail'
         def invoice_report(self, identity): return compact_html
+        def payment(self, source):
+            from decimal import Decimal
+            from salesflo_qb.salesflo.payments import Payment
+            return Payment(Decimal(expected_total), Decimal(0))
         def close(self): pass
     service = BatchService('unused.json', qb['company_file'], review_db=tmp_path/'review.sqlite3',
                            posting_db=tmp_path/'posting.sqlite3', client_factory=Client,

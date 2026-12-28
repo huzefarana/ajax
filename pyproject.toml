@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "salesflo-qb"
-version = "0.1.0"
+version = "0.1.4"
 description = "Local, review-first Salesflo invoice collection and QuickBooks dry runs"
 requires-python = ">=3.11"
 dependencies = ["beautifulsoup4>=4.12,<5", "requests>=2.31,<3"]

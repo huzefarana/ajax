@@ -10,13 +10,14 @@ UNRESOLVED = {
     "discount_rounding_unconfirmed": "Discount and rounding rules have not been confirmed",
     "units_unconfirmed": "Salesflo unit basis/conversion has not been confirmed",
     "status_unconfirmed": "Eligible sale statuses and revision/return rules have not been confirmed",
-    "date_unconfirmed": "Business date meaning, posting date and timestamp timezone are unconfirmed",
     "production_adapter_unavailable": "Phase 1 has no production QuickBooks adapter",
 }
 
 
 def validate(invoice: Invoice) -> list[Issue]:
     issues = list(invoice.source.issues)
+    if not invoice.source.settlement_date:
+        issues.append(Issue('date_unconfirmed', 'No verified loadform settlement date. Fetch again from Salesflo.'))
     issues.extend(Issue(k, v) for k, v in UNRESOLVED.items())
     details = invoice.details
     if details is None:

@@ -25,8 +25,8 @@ def parse_item_names(values):
     return result
 
 
-def list_sources(client, *, max_pages=10, rows=100, stop=None):
-    if not 1 <= rows <= 1000 or not 1 <= max_pages <= 100:
+def list_sources(client, *, max_pages=10, rows=100, stop=None, cover_from=None):
+    if not 1 <= rows <= (32000 if cover_from else 1000) or not 1 <= max_pages <= 100:
         raise DataError("Specify an invoice number, 1-100 pages and 1-1000 rows per page")
     check_fetch_cancelled(stop)
     first_raw = client.list(1, rows)
@@ -53,8 +53,21 @@ def list_sources(client, *, max_pages=10, rows=100, stop=None):
                 raise DataError("Repeated invoice in list; retry preview")
             seen.add(source.key)
             found.append(source)
-    if len(seen) > first.records or (not status_filtered and len(seen) != first.records):
+    capped = status_filtered and first.total == 1 and first.records == 100 and rows > 100
+    if (len(seen) > first.records and not capped) or (not status_filtered and len(seen) != first.records):
         raise DataError("Invoice-list record count is incomplete; retry preview")
+    if capped and cover_from and len(found) >= rows:
+        # Read past the earliest load day, including earlier invoices on that day.
+        from datetime import datetime
+        try:
+            oldest = datetime.strptime(found[-1].created_at, '%d %b %Y %I:%M:%S %p').date()
+        except ValueError:
+            raise DataError('Cannot verify the Salesflo invoice history boundary.') from None
+        if oldest >= cover_from:
+            if rows >= 32000:
+                raise DataError('Cannot verify complete loadforms for this settlement range.')
+            return list_sources(client, max_pages=max_pages, rows=min(32000, rows * 2),
+                                stop=stop, cover_from=cover_from)
     # Check pagination against every returned row before filtering. Keep a local
     # guard as well in case a server ignores its requested status constraint.
     return [source for source in found if source.status.casefold() == 'serviced'], hashes
@@ -194,7 +207,8 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
               f"QuickBooks uses gross less invoice discount: {calculated}.")
     if source.amount != calculated:
         issue("source_precision_difference", f"Unrounded Salesflo total {source.amount_raw} differs from preview {calculated}")
-    issue("posting_date_review", "Choose the posting date explicitly; preserve the order, creation and report dates separately")
+    if not source.settlement_date:
+        issue("posting_date_review", "A verified loadform settlement date is required before posting")
     issue("accounting_setup_review", "Review units, currency, tax codes and the account assigned to each adjustment item")
     issue("duplicate_check_not_performed", "Check for the manually entered invoice before any future import")
     issue("posting_unavailable", "This preview never posts; the separate guarded post-invoice command handles the supported single-invoice test")
@@ -205,7 +219,8 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
                          "quickbooks_customer": customer},
             "dates": {"source_business_date": source.business_date, "source_created_at": source.created_at,
                       "report_date": commercial["metadata"]["date/day"],
-                      "report_order_date": commercial["metadata"].get("order date"), "posting_date": None},
+                      "report_order_date": commercial["metadata"].get("order date"),
+                      "settlement_date": source.settlement_date, "posting_date": source.settlement_date},
             "lines": lines, "calculated_total": str(calculated), "source_total_raw": source.amount_raw,
             "rounding_verification": rounding_verification,
             "detail_footer_raw": details.footer_total_raw, "commercial_report": commercial,
@@ -217,6 +232,10 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
 def live_preview(client, invoice_number, *, inspector, company_file, customer_name, item_names,
                  discount_name, advance_tax_name, max_pages=10, rows=100):
     source, list_hashes = find_source(client, invoice_number, max_pages=max_pages, rows=rows)
+    from .salesflo.payments import attach_settlements
+    attach_settlements([source], client.settlement_dates())
+    if not source.settlement_date:
+        raise DataError('No confirmed settlement for this invoice. Check Salesflo Load Form Settlement.')
     detail_raw = client.details(source.source_id)
     report_raw = client.invoice_report(source.source_id)
     invoice = Invoice(source, parse_details(detail_raw))

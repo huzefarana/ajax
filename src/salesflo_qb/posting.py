@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date
 from decimal import Decimal
 import json
 import ntpath
@@ -46,7 +46,8 @@ def matching_lines(preview, transaction):
                          for line in transaction['lines'] if line['item_id'] in ids)
         if actual != expected:
             return False
-        return (transaction['customer_id'] == preview['customer']['quickbooks_customer']['ListID']
+        return (transaction.get('txn_date') == preview['dates']['posting_date']
+                and transaction['customer_id'] == preview['customer']['quickbooks_customer']['ListID']
                 and decimal_value(transaction['total']) == decimal_value(preview['calculated_total'])
                 and decimal_value(transaction['tax_total']) == 0)
     except (DataError, KeyError, TypeError):
@@ -115,7 +116,14 @@ def prepare_post(preview, expected_total):
 
 
 def posting_packet(preview, expected):
-    posting_date = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
+    posting_date = preview['source_invoice']['source'].get('settlement_date')
+    try:
+        if (date.fromisoformat(posting_date).isoformat() != posting_date
+                or preview['dates']['posting_date'] != posting_date
+                or preview['dates']['settlement_date'] != posting_date):
+            raise ValueError
+    except (TypeError, KeyError, ValueError):
+        raise DataError('Missing or inconsistent loadform settlement date. Fetch again.') from None
     xml, memo = invoice_add_xml(preview, posting_date)
     return {'company_file': preview['company_file'], 'customer_id': preview['customer']['quickbooks_customer']['ListID'],
             'invoice_number': preview['invoice_number'], 'expected_total': str(expected), 'memo': memo,
