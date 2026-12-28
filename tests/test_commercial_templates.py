@@ -1,5 +1,6 @@
 """Synthetic compact templates using the observed column layout and rounding."""
 import copy
+from decimal import Decimal
 from datetime import date
 from html import escape
 import json
@@ -101,6 +102,87 @@ def packet_preview(inputs):
     preview = build_preview(invoice, commercial, qb, **kwargs)
     preview.update(source_invoice=invoice.to_dict(), existing_invoices=qb['invoices'], quickbooks_preferences=qb['preferences'])
     return preview
+
+
+def rounded_preview(inputs, target):
+    invoice, commercial, qb, kwargs = inputs
+    commercial['settlement'] = {'amount': target}
+    qb['items'].append(dict(FullName='Round', ListID='round', IsActive='true', type='OtherCharge'))
+    kwargs['rounding_name'] = 'Round'
+    return packet_preview(inputs)
+
+
+def test_settlement_rounding_mapping_and_post(compact_inputs):
+    from salesflo_qb.batch import required_codes, ROUNDING
+    invoice, commercial, qb, kwargs = compact_inputs
+    commercial['settlement'] = {'amount': '1707.63'}
+    assert ('item', ROUNDING) not in required_codes(invoice, commercial)
+    assert packet_preview(compact_inputs)['lines'][-1]['kind'] == 'discount'
+    commercial['settlement']['amount'] = '1708'
+    assert ('item', ROUNDING) in required_codes(invoice, commercial)
+    with pytest.raises(DataError, match='Match customer/items'):
+        packet_preview(compact_inputs)
+    preview = rounded_preview(compact_inputs, '1708')
+    packet = prepare_post(preview, '1708.00')
+    line = ET.fromstring(packet['invoice_add']).findall('.//InvoiceLineAdd')[-1]
+    assert line.findtext('ItemRef/ListID') == 'round'
+    assert line.findtext('Amount') == line.findtext('Rate') == '0.37'
+    preview['lines'][-1]['amount'] = '0.38'
+    with pytest.raises(DataError, match='rounding'):
+        prepare_post(preview, '1708.00')
+    qb['items'][-1]['type'] = 'Inventory'
+    with pytest.raises(DataError, match='Other Charge'):
+        packet_preview(compact_inputs)
+
+
+@pytest.mark.parametrize('amount', ['1707', '1709', '1707.631'])
+def test_unexplained_settlement_is_blocked(compact_inputs, amount):
+    with pytest.raises(DataError, match='cannot be explained'):
+        rounded_preview(compact_inputs, amount)
+
+
+def test_mapped_settlement_preview(compact_inputs, compact_html):
+    from salesflo_qb.batch import DISCOUNT, ROUNDING, mapped_preview
+    from salesflo_qb.cash import classify
+    from salesflo_qb.salesflo.payments import Payment
+    invoice, commercial, qb, _ = compact_inputs
+    invoice.source.raw_cells = ['', '', '', 'LF123']
+    assert classify(compact_html, invoice.source, commercial, Payment(Decimal('1708'), Decimal(0))) == 'Credit'
+    names = {'NTEST': 'Synthetic Store', DISCOUNT: 'disc'}
+    def mapping(company, invoice, kind, code):
+        if code == ROUNDING and code not in names:
+            return None
+        return dict(list_id='FAKE-' + names.get(code, code), unit_conversion='')
+    store = SimpleNamespace(mapping=mapping)
+    with pytest.raises(DataError, match='Rounding adjustment'):
+        mapped_preview(invoice, commercial, qb, store, qb['company_file'])
+    names[ROUNDING] = 'Round'
+    qb['items'].append(dict(FullName='Round', ListID='FAKE-Round', IsActive='true', type='OtherCharge'))
+    preview = mapped_preview(invoice, commercial, qb, store, qb['company_file'])
+    assert prepare_post(preview, '1708.00')['expected_total'] == '1708.00'
+
+
+def test_daily_rounding_sums_verified_bills(compact_inputs, accumulated_inputs):
+    from salesflo_qb import cash
+    from salesflo_qb.batch import ReviewRow
+    from salesflo_qb.salesflo.payments import Payment
+    second = copy.deepcopy(accumulated_inputs[0])
+    second[0].source.source_id = '124'
+    parts = []
+    members = []
+    for inputs, target, adjustment in [(compact_inputs, '1708.00', '0.37'), (second, '3415.00', '-0.27')]:
+        invoice = inputs[0]
+        invoice.source.raw_cells = ['', '', '', 'LF' + invoice.source.source_id]
+        preview = rounded_preview(inputs, target)
+        assert prepare_post(preview, target)['expected_total'] == target
+        assert preview['lines'][-1]['amount'] == adjustment
+        parts.append(preview)
+        members.append(ReviewRow(invoice.source, invoice=invoice, route='Cash',
+                                 payment=Payment(Decimal(target), Decimal(target))))
+    row = cash.group_row(members, 'cash', 'test')
+    daily = cash.combine(row, parts)
+    assert daily['calculated_total'] == '5123.00'
+    assert [line['amount'] for line in daily['lines'] if line['kind'] == 'rounding'] == ['0.10']
 
 
 def test_compact_template_normalizes_and_posts_calculated_total(compact_inputs):

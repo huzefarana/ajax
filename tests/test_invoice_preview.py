@@ -269,6 +269,27 @@ def posting_response(report, packet, *, total=None, status='0'):
     return {'result': 'response', 'response': ET.tostring(root, encoding='unicode')}
 
 
+@pytest.mark.parametrize('daily_cash', [False, True])
+def test_invoice_xml_formats_amounts_without_changing_rates(posting_report, daily_cash):
+    import xml.etree.ElementTree as ET
+    from salesflo_qb.quickbooks.transactions import invoice_add_xml
+
+    if daily_cash:
+        posting_report['cash_fingerprint'] = 'synthetic'
+        posting_report['invoice_number'] = 'CASH-2026-11-25'
+    lines = posting_report['lines']
+    for line, raw in zip(lines, ['6608', '708', '-6.5', '1.350'], strict=True):
+        line['amount'] = raw
+    lines[0]['rate'] = '3.125'
+    xml, _ = invoice_add_xml(posting_report, '2026-11-25')
+    items = ET.fromstring(xml).findall('.//InvoiceLineAdd')
+    assert [item.findtext('Amount') for item in items] == ['6608.00', '708.00', '-6.50', '1.35']
+    assert items[0].findtext('Rate') == '3.125'
+    lines[0]['amount'] = '6608.001'
+    with pytest.raises(DataError, match='requires rounding'):
+        invoice_add_xml(posting_report, '2026-11-25')
+
+
 def test_invoice_add_and_durable_idempotent_post(posting_report, store):
     import xml.etree.ElementTree as ET
     from salesflo_qb.posting import company_key, post_once, prepare_post

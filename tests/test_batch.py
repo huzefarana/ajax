@@ -143,6 +143,64 @@ def test_bulk_cash_import_tracks_members_and_blocks_individual_retry(cash_setup)
     assert all(r.status == 'Needs review' for r in rows)
 
 
+def test_daily_cash_across_three_loadforms_keeps_credit_and_other_dates_separate(cash_setup):
+    service, state = cash_setup
+    template = state['rows'][0]
+    state['rows'] = []
+    for load, paid, credit in [('A', 6, 2), ('B', 3, 1), ('C', 3, 0), ('D', 1, 0)]:
+        state['settlements'][load] = '2026-11-26' if load == 'D' else '2026-11-25'
+        for index in range(paid + credit):
+            row = copy.deepcopy(template)
+            identity = str(500 + len(state['rows']))
+            row['id'] = row['cell'][0] = identity
+            row['cell'][2:4] = ['INV-' + identity, load]
+            state['credit'][identity] = '0' if index < paid else '55.35'
+            state['rows'].append(row)
+    dates = date(2026, 11, 25), date(2026, 11, 26)
+    rows = service.fetch(*dates)
+    assert len([r for r in rows if r.route == 'Credit' and not r.members]) == 3
+    group, other = [r for r in rows if r.members]
+    assert len(group.members) == 12 and len(other.members) == 1
+    assert group.source.key != other.source.key
+    save_matches(service, group)
+    assert group.payment.received == Decimal('664.20')
+    assert group.preview['customer']['quickbooks_customer']['ListID'] == service.cash_id
+    state['rows'].reverse()
+    service.import_selected([group])
+    packet, = state['writes']
+    assert packet['posting_date'] == '2026-11-25'
+    assert packet['expected_total'] == '664.20'
+    assert {m['number'] for m in packet['members']} == {'A', 'B', 'C'} | {
+        bill.source.invoice_number for bill in group.members}
+
+
+def test_daily_cash_blocks_existing_loadform_in_quickbooks(cash_setup):
+    service, state = cash_setup
+    state['rows'][1]['cell'][3] = 'LF124'
+    day = date(2026, 11, 25)
+    group, = service.fetch(day, day)
+    save_matches(service, group)
+    assert group.selected
+    state['qb']['invoices'].append(dict(memo='', source_reference='LF124', ref_number='99',
+                                       customer_id=service.cash_id, total='55.35', txn_id='prior'))
+    service.import_selected([group])
+    assert not state['writes'] and 'LF124' in group.reason
+
+
+def test_new_loadform_after_daily_preview_blocks_import(cash_setup):
+    service, state = cash_setup
+    day = date(2026, 11, 25)
+    group, = service.fetch(day, day)
+    save_matches(service, group)
+    late = copy.deepcopy(state['rows'][0])
+    late['id'] = late['cell'][0] = '125'
+    late['cell'][2:4] = ['INV-LATE', 'LF124']
+    state['rows'].append(late)
+    state['credit']['125'] = '0'
+    service.import_selected([group])
+    assert not state['writes'] and 'settlement date changed' in group.reason
+
+
 def test_individual_cash_uses_store_and_rechecks_reference(batch_setup):
     service, state = batch_setup
     state['reference'] = 'CN1'

@@ -1,10 +1,38 @@
 from decimal import Decimal
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from salesflo_qb.domain import DataError
-from salesflo_qb.salesflo.payments import match_payment, parse_ledger, settlement_dates
+from salesflo_qb.cash import classify
+from salesflo_qb.invoice_preview import settlement_adjustment
+from salesflo_qb.salesflo.payments import Payment, match_payment, parse_ledger, settlement_dates
+
+
+@pytest.mark.parametrize('net,target,route', [
+    ('509.91', '510.00', 'Cash'), ('6771.11', '6771.00', 'Credit'),
+    ('3379.50', '3379.00', 'Credit'), ('890.40', '890.00', 'Cash'),
+    ('3895.68', '3896.00', 'Cash'), ('100.50', '101.00', 'Cash'),
+    ('100.51', '100.00', None), ('100.49', '101.00', None),
+])
+def test_ledger_rounding_without_printed_summary(net, target, route):
+    source = SimpleNamespace(invoice_number='I1', customer_code='S1', amount=Decimal(net),
+                             origin='https://synthetic.invalid', distributor='D1', raw_cells=['', '', '', 'LF1'])
+    report = dict(invoice_number='I1', customer_code='S1',
+                  totals={'net amount': net, 'gross amount': net, 'total discount': '0'})
+    payment = Payment(Decimal(target), Decimal(target) if route == 'Cash' else Decimal(0))
+    if route is None:
+        with pytest.raises(DataError, match='more than 0.50'):
+            classify('', source, report, payment)
+        report['settlement'] = {'amount': target}
+        with pytest.raises(DataError, match='cannot be explained'):
+            settlement_adjustment(report)
+        return
+    assert classify('', source, report, payment) == route
+    assert settlement_adjustment(report) == Decimal(target) - Decimal(net)
+    with pytest.raises(DataError, match='conflicts'):
+        classify('<table><tr><td>Total Credit Amount</td><td>1</td></tr></table>', source, report, payment)
 
 
 def test_settlement_uses_local_close_time_and_skips_open_loads():

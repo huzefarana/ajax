@@ -14,6 +14,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 from .domain import DataError, Invoice, decimal_value
+from .invoice_preview import settlement_adjustment
 from .quickbooks.inspect import query_xml
 from .quickbooks.transactions import invoice_add_xml, parse_invoice
 from .salesflo.commercial import COMPACT_TEMPLATE, advance_tax_info, printed_total_matches, report_decimal
@@ -84,6 +85,17 @@ def prepare_post(preview, expected_total):
     if any(issue['code'] in critical for issue in preview['issues']):
         raise DataError('Preview contains an unsupported accounting discrepancy')
     commercial = preview['commercial_report']
+    approved = expected
+    adjustment = settlement_adjustment(commercial)
+    rounding = [line for line in preview['lines'] if line['kind'] == 'rounding']
+    if (len(rounding) != int(bool(adjustment))
+            or (rounding and (decimal_value(rounding[0]['amount']) != adjustment
+                              or rounding[0]['quickbooks_item']['type'] != 'OtherCharge'))
+            or ('settlement' in commercial and decimal_value(commercial['settlement']['amount']) != approved)
+            or sum(decimal_value(line['amount']) for line in preview['lines']) != approved):
+        raise DataError('Invoice lines or rounding differ from the approved settlement total.')
+    # Prove the original invoice independently of the settlement adjustment.
+    expected = approved - adjustment
     compact = commercial.get('template') == COMPACT_TEMPLATE
     if compact:
         from .salesflo.commercial_compact import verify_rounding
@@ -112,7 +124,7 @@ def prepare_post(preview, expected_total):
             or abs(report_decimal(totals['net amount']) - expected) > Decimal('0.01')
             or abs(invoice.source.amount - expected) > Decimal('0.01')):
         raise DataError('Source total discrepancy exceeds one paisa')
-    return posting_packet(preview, expected)
+    return posting_packet(preview, approved)
 
 
 def posting_packet(preview, expected):
@@ -165,6 +177,12 @@ def check_members(preview, lookup):
     parts = preview['commercial_report'].get('cash_members', [])
     members = []
     group = lookup(preview['source_key'])
+    for load in preview['commercial_report'].get('loadforms', []):
+        prior = lookup(load['marker'].removeprefix('Salesflo:'))
+        if (prior and prior['state'] not in ('failed', 'ready')) or any(
+                load['marker'] in record['memo'] or load['number'] in (record.get('source_reference'), record['ref_number'])
+                for record in preview['existing_invoices']):
+            raise DataError('Possible previous cash import for loadform ' + load['number'] + '. Review before importing.')
     for part in parts:
         member = Invoice.from_dict(part['source_invoice'])
         state = lookup(member.source.key)
@@ -178,7 +196,7 @@ def check_members(preview, lookup):
         members.append(member)
     if members and group and group['state'] not in ('failed', 'ready'):
         if group['source_hash'] != Invoice.from_dict(preview['source_invoice']).canonical_hash:
-            raise DataError('Cash loadform membership or source changed. Review the prior entry.')
+            raise DataError('Daily cash bills changed. Review the prior entry.')
     return members
 
 
@@ -197,7 +215,7 @@ def post_once(preview, packet, store, *, writer=desktop_write_once):
     matches = candidates(preview, preview['existing_invoices'])
     marker = 'Salesflo:' + preview['source_key']
     if state and json.loads(state['mapping_versions']).get('cash_group') and state['state'] not in ('failed', 'ready'):
-        raise DataError('This bill belongs to an existing cash loadform. Review before importing.')
+        raise DataError('This bill belongs to an existing consolidated cash invoice. Review before importing.')
     if state and state['state'] in ('source_changed', 'needs_review'):
         raise DataError('Previously imported or uncertain source requires review')
     if state and state['state'] == 'imported':

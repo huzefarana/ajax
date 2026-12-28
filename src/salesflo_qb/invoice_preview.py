@@ -6,13 +6,31 @@ import ntpath
 import re
 
 from .domain import DataError, Invoice, check_fetch_cancelled, decimal_value, digest, normalize
-from .salesflo.commercial import (COMPACT_TEMPLATE, advance_tax_info, parse_commercial,
+from .salesflo.commercial import (COMPACT_TEMPLATE, MAX_SETTLEMENT_ROUNDING, advance_tax_info, parse_commercial,
                                  printed_total_matches, printed_total_raw, report_decimal)
 from .salesflo.commercial_sap import SAP_TEMPLATE
 from .salesflo.parsers import parse_details, parse_list
 
 SUPPORTED_DISCOUNT_TYPES = frozenset(('Discount', 'NonInventory'))
 SUPPORTED_ADVANCE_TAX_TYPES = frozenset(('OtherCharge', 'NonInventory'))
+
+
+def settlement_adjustment(commercial):
+    """Compare the verified ledger with gross less discounts plus advance tax."""
+    if not commercial or 'settlement' not in commercial:
+        return Decimal('0')
+    totals = commercial['totals']
+    tax = advance_tax_info(commercial)['column']
+    base = report_decimal(totals['gross amount']) - report_decimal(totals['total discount'])
+    if tax:
+        base += report_decimal(totals[tax])
+    target = decimal_value(commercial['settlement']['amount'])
+    delta = target - base
+    if (target <= 0 or target != target.quantize(Decimal('0.01'))
+            or delta != delta.quantize(Decimal('0.01'))
+            or abs(delta) > MAX_SETTLEMENT_ROUNDING):
+        raise DataError('Settlement difference cannot be explained by rounding. Review the Salesflo bill.')
+    return delta
 
 
 def parse_item_names(values):
@@ -91,7 +109,7 @@ def _select(records, name):
 
 
 def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_names,
-                  discount_name, advance_tax_name):
+                  discount_name, advance_tax_name, rounding_name=None):
     if not qb.get("read_only") or ntpath.normcase(ntpath.normpath(qb["company_file"])) != ntpath.normcase(ntpath.normpath(company_file)):
         raise DataError("The open QuickBooks company file does not match --company-file")
     source, details = invoice.source, invoice.details
@@ -197,14 +215,22 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
     printed_raw = printed_total_raw(commercial)
     if compact and not printed_total_matches(commercial, calculated):
         raise DataError('Compact invoice printed total does not match the calculated total under its rounding rule')
-    if calculated != report_decimal(printed_raw):
+    adjustment = settlement_adjustment(commercial)
+    if adjustment:
+        if not rounding_name:
+            raise DataError('Match customer/items before importing: rounding adjustment (Other Charge)')
+        item = _select(qb['items'], rounding_name)
+        if item.get('type') != 'OtherCharge' or item['ListID'] in {line['quickbooks_item']['ListID'] for line in lines}:
+            raise DataError('Select a dedicated Other Charge item for rounding, separate from advance tax.')
+        lines.append(dict(kind='rounding', quickbooks_item=item, amount=format(adjustment, '.2f')))
+    elif calculated != report_decimal(printed_raw):
         issue("printed_total_difference", f"Preview {calculated} differs from printed total {printed_raw}; no balancing adjustment added")
     if details.footer_total_raw is None or calculated != decimal_value(details.footer_total_raw):
         issue("detail_footer_difference", "Preview differs from detail-view footer")
     if compact and rounding_verification:
         issue('compact_rounding_verified', 'Compact rounding verified from precise detail lines. '
               f"Rounded line nets sum to {rounding_verification['rounded_line_net_sum']}; "
-              f"QuickBooks uses gross less invoice discount: {calculated}.")
+              f"Gross less invoice discount before settlement rounding: {calculated}.")
     if source.amount != calculated:
         issue("source_precision_difference", f"Unrounded Salesflo total {source.amount_raw} differs from preview {calculated}")
     if not source.settlement_date:
@@ -212,6 +238,7 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
     issue("accounting_setup_review", "Review units, currency, tax codes and the account assigned to each adjustment item")
     issue("duplicate_check_not_performed", "Check for the manually entered invoice before any future import")
     issue("posting_unavailable", "This preview never posts; the separate guarded post-invoice command handles the supported single-invoice test")
+    calculated += adjustment
     return {"result": "NOT IMPORTED", "read_only": True, "real_post_ready": False,
             "company": qb["company"], "company_file": qb["company_file"],
             "source_id": source.source_id, "source_key": source.key, "invoice_number": source.invoice_number,

@@ -11,7 +11,7 @@ from threading import Event, Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .batch import BatchService, SELECTABLE, pakistan_today, parse_date, previous_working_day
+from .batch import BatchService, SELECTABLE, mapping_key, pakistan_today, parse_date, previous_working_day
 from . import paths
 from .domain import DataError, FetchCancelled, decimal_value
 from .businesses import Businesses
@@ -293,8 +293,8 @@ class App:
             frame = ttk.Frame(window, padding=20)
             frame.pack(fill='both', expand=True)
             enabled = tk.BooleanVar(value=bool(saved))
-            ttk.Checkbutton(frame, text='Combine cash bills by loadform', variable=enabled).pack(anchor='w')
-            ttk.Label(frame, wraplength=460, text='Combine fully paid cash bills into one invoice per loadform for the customer below. '
+            ttk.Checkbutton(frame, text='Combine cash bills by settlement date', variable=enabled).pack(anchor='w')
+            ttk.Label(frame, wraplength=460, text='Combine fully paid cash bills from all loadforms into one invoice per settlement date for the customer below. '
                       'Credit bills always use individual customers. Turn this off to keep every bill with its own customer. '
                       'The app checks Salesflo payments in both modes and creates invoices only.').pack(pady=10)
             ttk.Label(frame, text='QuickBooks cash customer').pack(anchor='w')
@@ -355,7 +355,7 @@ class App:
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='Create missing records for ' + row.source.invoice_number,
                   font=('Segoe UI', 13, 'bold')).pack(anchor='w')
-        ttk.Label(frame, text='Saved mappings are reused. New customers start at zero balance. New SKUs use Salesflo TP and TP less the distribution margin as purchase cost. Discount and tax items are matched manually.', wraplength=580).pack(anchor='w', pady=10)
+        ttk.Label(frame, text='Saved mappings are reused. New customers start at zero balance. New SKUs use Salesflo TP and TP less the distribution margin as purchase cost. Match discount, tax and rounding items manually.', wraplength=580).pack(anchor='w', pady=10)
         config_path = Path(self.config_file.get())
         try:
             settings = json.loads(config_path.read_text(encoding='utf-8'))
@@ -680,11 +680,12 @@ class App:
                 if p.reference:
                     text += f'\nCash received: {p.date}  |  Reference: {p.reference}'
             if row.members:
-                text += '\nCash loadform — ' + row.source.invoice_number
+                loads = sorted({bill.source.raw_cells[3] for bill in row.members})
+                text += '\nDaily cash  |  Loadforms: ' + ', '.join(loads)
                 if row.preview:
                     text += '\nQB customer: ' + row.preview['customer']['quickbooks_customer']['FullName']
-                for bill in row.members:
-                    text += (f'\n{bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
+                for bill in sorted(row.members, key=lambda b: (b.source.raw_cells[3], b.source.invoice_number)):
+                    text += (f'\n{bill.source.raw_cells[3]}  |  {bill.source.invoice_number}  |  {bill.source.customer_name}  |  {bill.source.amount:.2f}'
                              f'  |  Invoice date: {bill.source.created_at}'
                              f'  |  Received: {bill.payment.received:,.2f} on {bill.payment.date}  |  {bill.payment.reference}')
                 text += '\n'
@@ -693,6 +694,8 @@ class App:
             if row.preview:
                 for line in row.preview['lines']:
                     name = line['quickbooks_item']['FullName']
+                    if line['kind'] == 'rounding':
+                        name += ' (settlement rounding)'
                     if line['kind'] == 'advance_tax':
                         name += ' (' + line['category'] + ' ' + line['rate_percent'] + '%)'
                     prefix = (line['quantity'] + ' × ' + line['rate'] + '  ') if line['kind'] == 'product' else ''
@@ -767,7 +770,7 @@ class App:
                 if variable.get() not in names:
                     messagebox.showerror('Choose a match', 'Select a QuickBooks record for ' + choice['code'], parent=window)
                     return
-                values[choice['kind'], choice['code']] = names[variable.get()]
+                values[mapping_key(choice)] = names[variable.get()]
             window.destroy()
             def done(rows):
                 self.rows = rows
