@@ -507,6 +507,20 @@ def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs, s
         parse_commercial(html.replace('<td>20.00</td>', '<td>60.00</td>'))
 
 
+def test_sap_discounts_with_separate_groups(sap_cash_memo_html):
+    html = sap_cash_memo_html.replace(
+        '<td>Discount</td><td></td><td></td><td>4.00</td>',
+        '<td>First</td><td>4%</td><td></td><td>1.00</td><tr></tr>'
+        '<td>Second group</td><td>Second</td><td>7%</td><td></td><td>3.00</td>'
+    ).replace('rowspan="2">Other Discount', 'rowspan="4">Other Discount')
+    assert parse_commercial(html)['promotions'][-2:] == [
+        {'description': 'First', 'amount_raw': '1.00'}, {'description': 'Second', 'amount_raw': '3.00'}]
+    with pytest.raises(DataError, match='promotions do not reconcile'):
+        parse_commercial(html.replace('>3.00<', '>3.01<'))
+    with pytest.raises(DataError, match='Invalid SAP cash memo promotion row'):
+        parse_commercial(html.replace('<td>Second group</td>', ''))
+
+
 @pytest.mark.parametrize('second_description,second_amount,error', [
     ('Second scheme', '0.44', None),
     ('', '0.44', 'Invalid SAP cash memo promotion row'),

@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .batch import BatchService, SELECTABLE, mapping_key, pakistan_today, parse_date, previous_working_day
-from . import paths
+from . import __version__, paths
 from .domain import DataError, FetchCancelled, decimal_value
 from .businesses import Businesses
 from .config import Config
@@ -59,7 +59,7 @@ class App:
         self.connection_task = None
         self.automatic_connection = False
         self.startup_check = None
-        root.title('Salesflo → QuickBooks | Invoice Import')
+        root.title(f'Salesflo → QuickBooks | Invoice Import v{__version__}')
         root.geometry('1240x900')
         root.minsize(1050, 820)
         root.configure(background='#f3f5f9')
@@ -103,6 +103,8 @@ class App:
         heading = ttk.Frame(body)
         heading.grid(row=0, column=0, sticky='ew')
         ttk.Label(heading, text='Invoice Import', style='Title.TLabel').pack(side='left')
+        ttk.Label(heading, text=f'v{__version__}', font=('Segoe UI', 10, 'bold'),
+                  foreground='#475569', background='#e2e8f0', padding=(8, 3)).pack(side='left', padx=10)
         self.salesflo_badge = ConnectionBadge(heading, 'Salesflo')
         self.salesflo_badge.pack(side='right')
         self.quickbooks_badge = ConnectionBadge(heading, 'QuickBooks')

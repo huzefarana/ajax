@@ -108,6 +108,8 @@ def cash_setup(batch_setup):
             credit = state['credit'].get(source.source_id)
             if credit is None:
                 raise DataError('Missing ledger')
+            if credit == 'partial':
+                return Payment(Decimal('55.35'), Decimal('10.00'), 'CN124', '2026-11-25')
             if credit in ('0.00', '0'):
                 return Payment(Decimal('55.35'), Decimal('55.35'), 'CN' + source.source_id, '2026-11-25')
             return Payment(Decimal('55.35'), Decimal(0))
@@ -260,7 +262,7 @@ def test_cash_unknown_write_reconciles_all_bills_then_holds_late_bill(cash_setup
     assert len(state['writes']) == 1
 
 
-@pytest.mark.parametrize('value', [None, '-1', 'unknown'])
+@pytest.mark.parametrize('value', [None, 'partial'])
 def test_unclassified_and_partial_loadforms_are_held(cash_setup, value):
     service, state = cash_setup
     day = date(2026, 11, 24)

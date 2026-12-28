@@ -31,8 +31,23 @@ def test_ledger_rounding_without_printed_summary(net, target, route):
         return
     assert classify('', source, report, payment) == route
     assert settlement_adjustment(report) == Decimal(target) - Decimal(net)
-    with pytest.raises(DataError, match='conflicts'):
-        classify('<table><tr><td>Total Credit Amount</td><td>1</td></tr></table>', source, report, payment)
+    html = '<table><th>Total Credit Amount:</th><td>13,744.00</td><th>Last payment Value:</th><td>948</td></table>'
+    assert classify(html, source, report, payment) == route
+    with pytest.raises(DataError, match='Partial payment'):
+        classify(html, source, report, Payment(Decimal(target), Decimal('1')))
+
+
+def test_daily_cash_names_each_blocking_invoice():
+    from salesflo_qb.batch import ReviewRow
+    from salesflo_qb.cash import partition
+    sources = [SimpleNamespace(key=n, invoice_number=n, settlement_date='2026-12-28',
+                               origin='https://synthetic.invalid', distributor='D1', raw_cells=['', '', '', 'LF1'])
+               for n in ('A', 'B123', 'C456')]
+    rows = [ReviewRow(sources[0], route='Cash'), ReviewRow(sources[1], reason='Missing ledger'),
+            ReviewRow(sources[2], reason='Invalid report')]
+    partition(rows, sources, 'cash')
+    assert rows[0].blocked and 'B123' in rows[0].reason and 'C456' in rows[0].reason
+    assert rows[1].reason == 'Missing ledger' and rows[2].reason == 'Invalid report'
 
 
 def test_settlement_uses_local_close_time_and_skips_open_loads():

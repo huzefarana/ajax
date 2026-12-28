@@ -93,16 +93,18 @@ def parse_sap(soup, rows, headers):
     promo_rows = []
     for row in promotion_tables[0].find_all('tr'):
         values = _values(row)
-        # Salesflo sometimes places several promotions in one <tr>: the two
-        # row-spanned group cells precede repeating four-cell promotion blocks.
+        # Trade offers can share both type and group. Other discounts may
+        # share just the type and repeat the group with each promotion.
         if len(values) > 6:
             cells = row.find_all(['td', 'th'], recursive=False)
-            if ((len(values) - 2) % 4 != 0
+            shared = 2 if cells[1].has_attr('rowspan') else 1
+            width = 6 - shared
+            if ((len(values) - shared) % width != 0
                     or any(not re.fullmatch(r'[2-9]|[1-9]\d+', cell.get('rowspan', ''))
-                           for cell in cells[:2])):
+                           for cell in cells[:shared])):
                 raise DataError('Invalid SAP cash memo promotion row')
-            promo_rows.extend(values[:2] + values[index:index + 4]
-                              for index in range(2, len(values), 4))
+            promo_rows.extend(values[:shared] + values[index:index + width]
+                              for index in range(shared, len(values), width))
         else:
             promo_rows.append(values)
     promo_rows = [values for values in promo_rows if values]

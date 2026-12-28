@@ -8,7 +8,6 @@ from bs4 import BeautifulSoup
 
 from .domain import DataError, Invoice, canonical_json, digest, normalize
 from .salesflo.commercial import MAX_SETTLEMENT_ROUNDING, report_decimal
-from .salesflo.parsers import label_key
 from .salesflo.payments import Payment
 
 
@@ -18,8 +17,6 @@ def load_key(source):
 
 def classify(html, source, report, payment):
     soup = BeautifulSoup(html, 'html.parser')
-    labels = [cell for cell in soup.select('th, td')
-              if label_key(cell.get_text(' ', strip=True)).strip() == 'total credit amount']
     if report['invoice_number'] != source.invoice_number or report['customer_code'] != source.customer_code:
         raise DataError('Credit information belongs to a different invoice or store.')
     load = load_key(source)[2]
@@ -33,10 +30,8 @@ def classify(html, source, report, payment):
         raise DataError('Salesflo report and invoice amounts disagree.')
     if abs(payment.amount - net) > MAX_SETTLEMENT_ROUNDING:
         raise DataError(f'Salesflo ledger amount {payment.amount} differs from invoice {net} by more than 0.50.')
-    if labels:
-        value = labels[0].find_next_sibling(['td', 'th']) if len(labels) == 1 else None
-        if value is None or report_decimal(value.get_text(' ', strip=True)) != payment.outstanding:
-            raise DataError('Total Credit Amount conflicts with the Salesflo ledger. Review manually.')
+    # Total Credit Amount and Last Payment Value can refer to the store's
+    # other bills. Only the invoice-specific settlement ledger establishes payment.
     if payment.received and payment.outstanding:
         raise DataError('Partial payment. Review manually before importing.')
     report['settlement'] = dict(amount=str(payment.amount), received=str(payment.received),
@@ -66,8 +61,9 @@ def partition(rows, sources, customer_id, business_id='legacy'):
             error = 'Missing settlement date or loadform number.'
         elif listed[key] != {r.source.key for r in cohort}:
             error = 'Incomplete settlement day. Fetch again before importing.'
-        elif any(not r.route for r in cohort):
-            error = 'Resolve unclassified bills for this settlement date before importing daily cash.'
+        elif blockers := [r.source.invoice_number for r in cohort if not r.route]:
+            error = ('Daily cash is on hold. Select these invoices to review their payment status: '
+                     + ', '.join(blockers))
         if error:
             for row in cash:
                 row.reason, row.blocked = error, True
