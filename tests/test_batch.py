@@ -2,7 +2,7 @@ import copy
 from datetime import date
 from decimal import Decimal
 import json
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
@@ -13,6 +13,9 @@ from salesflo_qb.domain import DataError, FetchCancelled
 from salesflo_qb.quickbooks.transactions import parse_invoice
 from salesflo_qb.salesflo.parsers import parse_list
 from salesflo_qb.salesflo.payments import Payment
+from salesflo_qb.salesflo.client import Client as SalesfloClient
+from salesflo_qb.config import Config
+from salesflo_qb.salesflo.parsers import SessionExpired
 from test_invoice_preview import commercial_html, commercial_without_advance_tax, preview_inputs, posting_response
 
 
@@ -66,6 +69,55 @@ def batch_setup(tmp_path, preview_inputs, commercial_html, list_text):
         return response
     service.writer = writer
     return service,state
+
+
+def test_concurrent_invoice_reads(batch_setup, monkeypatch):
+    service, state = batch_setup
+    sources = [SimpleNamespace(invoice_number=str(i)) for i in range(147)]
+    client = SalesfloClient(Config('https://synthetic.invalid', 'POST', 'GET', {}, {}))
+    client.session.cookies.set('login', 'synthetic')
+    first_five = Barrier(5, timeout=5)
+    sessions = set()
+    progress = []
+    def read(worker, source, stop):
+        assert worker.session.cookies.get('login') == 'synthetic'
+        assert worker.ledgers.entries is client.ledgers.entries
+        sessions.add(worker.session)
+        if int(source.invoice_number) < 5:
+            first_five.wait()
+        if source.invoice_number == '6':
+            raise DataError('invalid invoice')
+        return source
+    monkeypatch.setattr(service, 'read_row', read)
+    try:
+        rows = service._read_invoices(client, sources, progress.append, None)
+    finally:
+        client.close()
+    assert len(sessions) == 5
+    assert rows[6].reason == 'invalid invoice'
+    assert rows[:6] + rows[7:] == sources[:6] + sources[7:]
+    assert progress[-1].startswith('Reading invoice 147 of 147')
+    assert not state['writes']
+
+
+@pytest.mark.parametrize('failure', [SessionExpired, FetchCancelled])
+def test_concurrent_fetch_aborts(batch_setup, monkeypatch, failure):
+    service, state = batch_setup
+    client = service.client_factory()
+    client.invoice_worker = service.client_factory
+    stop = Event()
+    started = Barrier(2, timeout=5)
+    def read(worker, source, cancel):
+        started.wait()
+        if failure is FetchCancelled:
+            cancel.set()
+            return source
+        raise SessionExpired('expired')
+    monkeypatch.setattr(service, 'client_factory', lambda: client)
+    monkeypatch.setattr(service, 'read_row', read)
+    with pytest.raises(failure):
+        service.fetch(date(2026,11,24), date(2026,11,25), stop=stop)
+    assert not service.rows and not state['writes']
 
 
 def save_matches(service, row):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import re
+from threading import Lock
 from dataclasses import asdict, dataclass
 
 import requests
@@ -37,6 +38,17 @@ def check_saved_session(config_file, origin, stop):
         client.close()
 
 
+class _Cooldown:
+    """A rate limit on one connection applies to the entire login."""
+    def __init__(self):
+        self.lock = Lock()
+        self.until = 0.0
+
+    def defer(self, seconds):
+        with self.lock:
+            self.until = max(self.until, time.monotonic() + seconds)
+
+
 class Client:
     # Salesflo applies search to each page's rows while retaining unfiltered
     # pagination totals. Consumers must sweep all pages, including empty ones.
@@ -58,6 +70,17 @@ class Client:
         self.last_request = None
         self.stop = None
         self.ledgers = None
+        self.cooldown = _Cooldown()
+
+    def invoice_worker(self):
+        # Snapshot cookies after settlement discovery, before starting threads.
+        worker = Client(self.config, pause=self.pause)
+        worker.session.cookies = self.session.cookies.copy()
+        worker.stop = self.stop
+        worker.timeout = self.timeout
+        worker.cooldown = self.cooldown
+        worker.ledgers = self._store_ledgers().for_worker(worker)
+        return worker
 
     def _pause(self, seconds):
         if self.stop is None:
@@ -104,6 +127,12 @@ class Client:
             check_fetch_cancelled(self.stop)
             if self.last_request is not None:
                 self._pause(max(0.0, 0.3 - (time.monotonic() - self.last_request)))
+            deadline = self.cooldown.until
+            while (remaining := deadline - time.monotonic()) > 0:
+                self._pause(remaining)
+                if self.cooldown.until == deadline:
+                    break
+                deadline = self.cooldown.until
             self.last_request = time.monotonic()
             response = None
             try:
@@ -117,6 +146,13 @@ class Client:
                 if 300 <= response.status_code < 400 or response.status_code in (401, 403):
                     raise SessionExpired("Salesflo authentication redirect/denial; renew session locally")
                 if response.status_code in (429, 500, 502, 503, 504):
+                    if response.status_code == 429:
+                        retry = getattr(response, 'headers', {}).get('Retry-After', '')
+                        delay = int(retry) if retry.isdecimal() and len(retry) <= 5 else 0
+                        self.cooldown.defer(max(2 ** attempt, delay))
+                        if attempt == 2:
+                            raise DataError("Salesflo rate limit reached after retries")
+                        continue
                     if attempt < 2:
                         self._pause(2 ** attempt)
                         continue

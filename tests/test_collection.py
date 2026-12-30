@@ -157,6 +157,22 @@ class Session:
         return response
 
 
+def test_rate_limit_shared_across_invoice_workers():
+    limited = Response(429)
+    limited.headers = {'Retry-After': '5'}
+    client, _ = make_client([limited, Response()])
+    worker = client.invoice_worker()
+    pauses = []
+    worker.pause = pauses.append
+    worker.session.request = lambda *args, **kwargs: Response()
+    try:
+        client.details('1')
+        worker.details('2')
+        assert 4 < pauses[0] <= 5
+    finally:
+        worker.close()
+
+
 def make_client(responses, list_method="POST"):
     session = Session(responses)
     config = Config("https://synthetic.invalid", list_method, "GET", {"session": "SECRET"}, {"X-CSRF": "SECRET"})

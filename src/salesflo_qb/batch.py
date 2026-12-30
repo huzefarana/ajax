@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from contextlib import closing, contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -336,6 +337,49 @@ class BatchService:
             self.close()
             raise
 
+    def _read_invoices(self, client, sources, progress, stop):
+        def read(worker, source):
+            check_fetch_cancelled(stop)
+            try:
+                return self.read_row(worker, source, stop)
+            except (SessionExpired, FetchCancelled):
+                raise
+            except DataError as error:
+                row = ReviewRow(source)
+                row.reason = str(error)
+                return row
+
+        if not sources:
+            return []
+        total = len(sources)
+        rows = [None] * total
+        with ExitStack() as stack:
+            workers = [client]
+            if hasattr(client, 'invoice_worker'):
+                for _ in range(min(5, total) - 1):
+                    workers.append(stack.enter_context(closing(client.invoice_worker())))
+            progress(f'Reading invoice details: 0 of {total} completed ({len(workers)} active)')
+            # Only one outstanding job per session. Join before closing sessions.
+            with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+                pending = {}
+                queued = iter(enumerate(sources))
+                available = workers
+                completed = 0
+                while completed < total:
+                    for worker, (index, source) in zip(available, queued):
+                        check_fetch_cancelled(stop)
+                        pending[pool.submit(read, worker, source)] = (index, worker)
+                    available = []
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        index, worker = pending.pop(future)
+                        rows[index] = future.result()
+                        check_fetch_cancelled(stop)
+                        available.append(worker)
+                        completed += 1
+                        progress(f'Reading invoice {completed} of {total}: {sources[index].invoice_number}')
+        return rows
+
     def fetch(self, start, end, progress=lambda message: None, stop=None):
         if not isinstance(start, date) or not isinstance(end, date) or start > end:
             raise DataError('The start date must be on or before the end date')
@@ -349,19 +393,7 @@ class BatchService:
             sources = settled_sources(client, start, end, stop)
             with self.store(self.review_db) as store:
                 self.cash_id = store.cash_customer(company_key(self.company_file))
-            rows = []
-            for index, source in enumerate(sources, 1):
-                progress(f'Reading invoice {index} of {len(sources)}: {source.invoice_number}')
-                check_fetch_cancelled(stop)
-                row = ReviewRow(source)
-                try:
-                    row = self.read_row(client, source, stop)
-                    check_fetch_cancelled(stop)
-                except (SessionExpired, FetchCancelled):
-                    raise
-                except DataError as error:
-                    row.reason = str(error)
-                rows.append(row)
+            rows = self._read_invoices(client, sources, progress, stop)
         check_fetch_cancelled(stop)
         self.rows = cash.partition(rows, sources, self.cash_id, self.business_id) if self.cash_id else rows
         try:

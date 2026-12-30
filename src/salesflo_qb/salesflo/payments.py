@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import re
+from threading import Lock
 
 from bs4 import BeautifulSoup
 
@@ -116,20 +117,32 @@ def match_payment(entries, number, settled):
     return Payment(amount, received, payment[5], date.isoformat())
 
 
-class StoreLedgers:
-    def __init__(self, client):
-        self.client = client
+class _LedgerCache:
+    def __init__(self):
         self.distributors = None
         self.stores = {}
         self.entries = {}
+        self.locks = {}
+        self.guard = Lock()
+
+
+class StoreLedgers:
+    def __init__(self, client, cache=None):
+        self.client = client
+        self.cache = cache or _LedgerCache()
+        self.stores = self.cache.stores
+        self.entries = self.cache.entries
+
+    def for_worker(self, client):
+        return StoreLedgers(client, self.cache)
 
     def distributor(self, label):
-        if self.distributors is None:
+        if self.cache.distributors is None:
             html = self.client._request('POST', {}, {'attribute': '1', 'module': 'Store_Credit_Recovery'},
                                         path='/OB/credit/attributes.php')
             options = BeautifulSoup(html, 'html.parser').select('#loadform option')
-            self.distributors = [(normalize(o.get_text(' ', strip=True)), o.get('value', '')) for o in options]
-        matches = [value for name, value in self.distributors if name == normalize(label) and value.isdigit()]
+            self.cache.distributors = [(normalize(o.get_text(' ', strip=True)), o.get('value', '')) for o in options]
+        matches = [value for name, value in self.cache.distributors if name == normalize(label) and value.isdigit()]
         if len(matches) != 1:
             raise DataError('Cannot uniquely match the invoice distributor in Payment Collection.')
         return matches[0]
@@ -168,8 +181,14 @@ class StoreLedgers:
         return selected, min((opened[load] for load in selected), default=None)
 
     def lookup(self, source):
-        dist = self.distributor(source.distributor)
         code = source.customer_code
+        with self.cache.guard:
+            dist = self.distributor(source.distributor)
+            lock = self.cache.locks.setdefault((dist, code), Lock())
+        with lock:
+            return self._lookup_store(source, dist, code)
+
+    def _lookup_store(self, source, dist, code):
         if (dist, code) not in self.stores:
             rows = self.grid('Store_Credit_Recovery', dist, searchField='StoreCode', searchOper='eq',
                              searchString=code)
