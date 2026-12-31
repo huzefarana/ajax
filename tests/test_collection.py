@@ -157,6 +157,42 @@ class Session:
         return response
 
 
+@pytest.mark.parametrize('exception,reason', [
+    (requests.ReadTimeout, 'Read timeout'), (requests.ConnectTimeout, 'Connection timeout'),
+    (requests.ConnectionError, 'Connection failure')])
+def test_fetch_telemetry_no_secrets_or_inline_retries(exception, reason):
+    from salesflo_qb.salesflo.client import FetchMetrics
+    from salesflo_qb.domain import RetryableRead
+    client, session = make_client([exception('Cookie: SECRET'), Response()])
+    client.metrics = FetchMetrics()
+    client.defer_retries = True
+    with pytest.raises(RetryableRead) as caught:
+        client.invoice_report('123')
+    assert len(session.calls) == 1
+    for text in (str(caught.value), client.metrics.summary()):
+        assert reason in text and 'Invoice report' in text
+        assert 'SECRET' not in text
+    assert not client.metrics.operations()
+
+
+@pytest.mark.parametrize('operation,stage', [
+    (lambda client: client.details('1'), 'Invoice details'),
+    (lambda client: client.invoice_report('1'), 'Invoice report'),
+    (lambda client: client._store_ledgers().grid('Store_Credit_Recovery', '1'), 'Customer lookup'),
+])
+def test_fetch_malformed_response_is_retryable_and_redacted(operation, stage):
+    from salesflo_qb.salesflo.client import FetchMetrics
+    from salesflo_qb.domain import RetryableRead
+    client, session = make_client([Response(200, '<html>SECRET<table>')])
+    client.metrics = FetchMetrics()
+    client.defer_retries = True
+    with pytest.raises(RetryableRead, match=stage):
+        operation(client)
+    assert 'Unexpected response' in client.metrics.summary()
+    assert 'SECRET' not in client.metrics.summary()
+    assert len(session.calls) == 1
+
+
 def test_rate_limit_shared_across_invoice_workers():
     limited = Response(429)
     limited.headers = {'Retry-After': '5'}

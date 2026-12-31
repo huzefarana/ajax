@@ -8,8 +8,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, parse_date
-from salesflo_qb.domain import DataError, FetchCancelled
+from salesflo_qb.batch import ADVANCE_TAX, DISCOUNT, BatchService, ReviewRow, parse_date
+from salesflo_qb.domain import DataError, FetchCancelled, RetryableRead
 from salesflo_qb.quickbooks.transactions import parse_invoice
 from salesflo_qb.salesflo.parsers import parse_list
 from salesflo_qb.salesflo.payments import Payment
@@ -76,27 +76,90 @@ def test_concurrent_invoice_reads(batch_setup, monkeypatch):
     sources = [SimpleNamespace(invoice_number=str(i)) for i in range(147)]
     client = SalesfloClient(Config('https://synthetic.invalid', 'POST', 'GET', {}, {}))
     client.session.cookies.set('login', 'synthetic')
-    first_five = Barrier(5, timeout=5)
+    first_pair = Barrier(2, timeout=5)
     sessions = set()
     progress = []
     def read(worker, source, stop):
         assert worker.session.cookies.get('login') == 'synthetic'
         assert worker.ledgers.entries is client.ledgers.entries
         sessions.add(worker.session)
-        if int(source.invoice_number) < 5:
-            first_five.wait()
+        if int(source.invoice_number) < 2:
+            first_pair.wait()
         if source.invoice_number == '6':
             raise DataError('invalid invoice')
-        return source
+        return ReviewRow(source)
     monkeypatch.setattr(service, 'read_row', read)
     try:
         rows = service._read_invoices(client, sources, progress.append, None)
     finally:
         client.close()
-    assert len(sessions) == 5
+    assert len(sessions) == 2
     assert rows[6].reason == 'invalid invoice'
-    assert rows[:6] + rows[7:] == sources[:6] + sources[7:]
+    assert [row.source for row in rows] == sources
     assert progress[-1].startswith('Reading invoice 147 of 147')
+    assert not state['writes']
+
+
+def test_two_read_failures_slow_and_defer_retries(batch_setup, monkeypatch):
+    service, _ = batch_setup
+    client = SalesfloClient(Config('https://synthetic.invalid', 'POST', 'GET', {}, {}))
+    pauses = []
+    paused = Event()
+    def defer(seconds):
+        pauses.append(seconds)
+        paused.set()
+    monkeypatch.setattr(client.cooldown, 'defer', defer)
+    sources = [SimpleNamespace(invoice_number=str(i)) for i in range(8)]
+    calls = []
+    progress = []
+    def read(worker, source, stop):
+        calls.append((worker, source))
+        if int(source.invoice_number) < 2 and not paused.is_set():
+            raise RetryableRead('Customer ledger: Read timeout')
+        assert paused.wait(5)
+        return ReviewRow(source)
+    monkeypatch.setattr(service, 'read_row', read)
+    try:
+        rows = service._read_invoices(client, sources, progress.append, None)
+    finally:
+        client.close()
+    assert pauses == [3]
+    assert all(worker is client for worker, _ in calls[3:])
+    assert [s for _, s in calls[-2:]] == sources[:2]
+    assert [r.source for r in rows] == sources and not any(r.retryable for r in rows)
+    assert any('Retrying invoice' in p and 'ETA' in p for p in progress)
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_retry_failed_only_and_rebuild_cash(batch_setup, monkeypatch, changed):
+    service, state = batch_setup
+    state['settlements']['LF124'] = '2026-11-24'
+    service.save_cash_option('cash-id')
+    client = service.client_factory()
+    original = client.details
+    attempts = []
+    def details(identity):
+        attempts.append(identity)
+        if identity == '124' and attempts.count(identity) <= 2:
+            return '<html>temporarily unavailable</html>'
+        return original(identity)
+    monkeypatch.setattr(client, 'details', details)
+    monkeypatch.setattr(client, 'payment', lambda s: Payment(Decimal('55.35'), Decimal('55.35')))
+    monkeypatch.setattr(service, 'client_factory', lambda: client)
+    day = date(2026,11,24)
+    rows = service.fetch(day, day)
+    assert attempts == ['123','124','124']
+    assert sum(r.retryable for r in rows) == 1
+    assert any('Daily cash is on hold' in r.reason for r in rows)
+    if changed:
+        state['rows'][0]['cell'][2] = 'CHANGED'
+        with pytest.raises(DataError, match='list changed'):
+            service.retry_failed(day, day)
+        assert not service.rows
+    else:
+        group, = service.retry_failed(day, day)
+        assert len(group.members) == 2 and not group.blocked
+        assert attempts == ['123','124','124','124']
     assert not state['writes']
 
 
@@ -613,6 +676,23 @@ def test_gui_fetch_button_cancels_then_allows_a_new_fetch(batch_setup, tmp_path,
         assert not app.busy and len(app.rows) == 1
         assert app.fetched_dates == (date(2026,11,24), date(2026,11,24))
         assert app.fetch_button['text'] == 'Fetch invoices'
+        assert str(app.retry_button['state']) == 'disabled'
+        client = service.client_factory()
+        original = client.invoice_report
+        monkeypatch.setattr(service, 'client_factory', lambda: client)
+        monkeypatch.setattr(client, 'invoice_report', lambda _: '<html>missing report</html>')
+        app.fetch_button.invoke()
+        workers.pop()()
+        app.poll()
+        assert str(app.retry_button['state']) == 'normal'
+        assert '1 failed' in app.status.get()
+        monkeypatch.setattr(client, 'invoice_report', original)
+        app.retry_button.invoke()
+        assert app.busy and str(app.retry_button['state']) == 'disabled'
+        workers.pop()()
+        app.poll()
+        assert app.rows[0].invoice is not None
+        assert str(app.retry_button['state']) == 'disabled'
         assert not state['writes']
     finally:
         for timer in root.tk.call('after', 'info'):

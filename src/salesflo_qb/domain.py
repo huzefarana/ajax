@@ -12,6 +12,10 @@ class DataError(ValueError):
     """Invalid or unsupported source data; never silently discard it."""
 
 
+class RetryableRead(DataError):
+    """A Salesflo read failed before reliable invoice evidence was available."""
+
+
 class FetchCancelled(DataError):
     """The user canceled a fetch; partial results must not be imported."""
 

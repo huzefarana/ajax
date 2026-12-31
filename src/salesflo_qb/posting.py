@@ -18,6 +18,7 @@ from .invoice_preview import settlement_adjustment
 from .quickbooks.inspect import query_xml
 from .quickbooks.transactions import invoice_add_xml, parse_invoice
 from .salesflo.commercial import COMPACT_TEMPLATE, advance_tax_info, printed_total_matches, report_decimal
+from .salesflo.commercial_sap import verified_discount_rounding
 
 SUPPORTED_PRODUCT_TYPES = frozenset(('Service', 'Inventory', 'NonInventory'))
 
@@ -116,6 +117,8 @@ def prepare_post(preview, expected_total):
             continue  # Each line and invoice total was proven from precise details above.
         line_sum = sum((report_decimal(r[key]) for r in commercial['lines']), Decimal('0'))
         if abs(line_sum - report_decimal(totals[key])) > Decimal('0.01'):
+            if key == 'total discount' and verified_discount_rounding(commercial):
+                continue
             raise DataError('Report line/footer discrepancy exceeds one paisa')
     promo_sum = sum((report_decimal(r['amount_raw']) for r in commercial['promotions']), Decimal('0'))
     if abs(promo_sum - report_decimal(totals['total discount'])) > Decimal('0.01'):

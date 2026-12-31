@@ -149,13 +149,17 @@ class App:
                     compact=True).pack(side='left', padx=6)
         self.fetch_button = self.button(dates, 'Fetch invoices', self.fetch, accent=True)
         self.fetch_button.pack(side='right')
+        self.retry_button = self.button(dates, 'Retry failed invoices', lambda: self.fetch(retry=True), compact=True)
+        self.retry_button.pack(side='right', padx=6)
         toolbar = ttk.Frame(body)
         toolbar.grid(row=4, column=0, sticky='ew', pady=(0, 8))
+        self.timing_button = self.button(toolbar, 'Fetch diagnostics', self.show_timings, compact=True)
+        self.timing_button.pack(side='right')
         self.button(toolbar, 'Select all ready', lambda: self.select_all(True)).pack(side='left')
         self.button(toolbar, 'Deselect all', lambda: self.select_all(False)).pack(side='left', padx=6)
         self.button(toolbar, 'Match customer / items…', self.map_current).pack(side='left')
         self.button(toolbar, 'Create missing…', self.create_missing).pack(side='left', padx=6)
-        ttk.Label(toolbar, text='Click a row to see details. Click its checkbox to select.', foreground='#59677a').pack(side='right')
+        ttk.Label(toolbar, text='Click a row for details.', foreground='#59677a').pack(side='right', padx=8)
         table = ttk.Frame(body)
         table.grid(row=5, column=0, sticky='nsew')
         columns = ('pick', 'number', 'customer', 'date', 'amount', 'payment', 'received', 'outstanding', 'status')
@@ -595,7 +599,11 @@ class App:
             return False
         return True
 
-    def fetch(self):
+    def show_timings(self):
+        if self.service and not self.busy:
+            messagebox.showinfo('Last Salesflo fetch', self.service.metrics.summary(), parent=self.root)
+
+    def fetch(self, *, retry=False):
         if self.busy and self.connection_task == 'fetch':
             self.request_stop()
             return
@@ -606,7 +614,13 @@ class App:
         except DataError as error:
             messagebox.showerror('Check settlement dates', str(error), parent=self.root)
             return
-        self.rows, self.service.rows, self.fetched_dates = [], [], None
+        if retry and self.fetched_dates != (start, end):
+            messagebox.showinfo('Settlement dates changed', 'Fetch the new date range first.', parent=self.root)
+            return
+        action = self.service.retry_failed if retry else self.service.fetch
+        self.rows, self.fetched_dates = [], None
+        if not retry:
+            self.service.rows = []
         self.connection_task = 'fetch'
         self.cancel_startup_check()
         if self.salesflo_badge.connection_state != 'connected': self.salesflo_badge.set_state('connecting')
@@ -617,9 +631,17 @@ class App:
             self.salesflo_badge.set_state('connected')
             self.status.set(f'{len(rows)} review entries. QuickBooks will use each loadform’s settlement date.'
                             if rows else 'No Serviced invoices found for these settlement dates.')
-        self.work(lambda: self.service.fetch(start, end, self.report_progress, stop=self.stop), done)
+            failed = sum(row.retryable for row in rows)
+            if failed:
+                self.status.set(f'{len(rows)} review entries. {failed} failed reads. Use Retry failed invoices or check Fetch diagnostics.')
+        self.work(lambda: action(start, end, self.report_progress, stop=self.stop), done)
 
     def render(self):
+        failed = sum(row.retryable for row in self.rows)
+        self.retry_button.configure(state='normal' if failed and self.fetched_dates and not self.busy else 'disabled',
+                                    text=f'Retry failed invoices ({failed})' if failed else 'Retry failed invoices')
+        metrics = getattr(self.service, 'metrics', None)
+        self.timing_button.configure(state='normal' if metrics and metrics.samples and not self.busy else 'disabled')
         focused = self.tree.focus()
         self.tree.delete(*self.tree.get_children())
         selected = []

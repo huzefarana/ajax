@@ -542,6 +542,47 @@ def test_sap_rejects_unexplained_rounding(sap_cash_memo_html, old, new, error):
         parse_commercial(sap_cash_memo_html.replace(old, new))
 
 
+def test_sap_cumulative_discount_requires_printed_percentage_and_exact_footer(sap_cash_memo_html, preview_inputs):
+    from salesflo_qb.posting import prepare_post
+    from salesflo_qb.salesflo.commercial_sap import SAP_COLUMNS
+
+    # Four independently rounded 5% discounts of 0.505 display as 2.04,
+    # while the invoice-level promotion is 5% of 40.40 = 2.02.
+    nets = ('9.59', '9.60', '9.59', '9.60')
+    def row(values):
+        return '<tr>' + ''.join(f'<td>{v}</td>' for v in values) + '</tr>'
+    html = sap_cash_memo_html.split('<table id="report">')[0] + '<table id="report">' + row(SAP_COLUMNS)
+    for i, net in enumerate(nets, 1):
+        html += row((i, f'FG{i}', f'SKU0000{i}', 'Product', '75 ML', '1', '10.10', '0', '0.51', '0.51', net))
+    html += ('<tr id="footer"><td colspan="5">Total</td><td>4</td><td>40.40</td><td>0</td>'
+             '<td>2.02</td><td>2.02</td><td>38.38</td></tr>'
+             '<tr><td><table><tr><td colspan="6">Promotion Applied</td></tr>'
+             + row(('Promotion Column/Type', 'Promotion Groups', 'Promotion Description',
+                    'Discount %', 'Discount Amount', 'Total Applied'))
+             + row(('Other Discount', 'Group', 'Store discount', '5%', '', '2.02'))
+             + row(('Total', '', '', '', '', '2.02')) + '</table></td><td><table>'
+             + row(('Gross Payable Amount:', '38.38')) + row(('Advance C.A:', '0'))
+             + row(('Net Payable Amount:', '38.38')) + '</table></td></tr></table>')
+    report = parse_commercial(html)
+    invoice, _, qb, kwargs = copy.deepcopy(preview_inputs)
+    invoice.source.amount_raw = invoice.details.metadata['_total'] = invoice.details.footer_total_raw = '38.38'
+    invoice.details.lines = [Line(f'SKU0000{i}', 'Product', '1', '10.10', '0', '10.10', n)
+                             for i, n in enumerate(nets, 1)]
+    for line in invoice.details.lines:
+        qb['items'].append(dict(FullName=line.sku, ListID=line.sku, type='Inventory', IsActive='true'))
+        kwargs['item_names'][line.sku] = line.sku
+    preview = build_preview(invoice, report, qb, **kwargs)
+    preview.update(source_invoice=invoice.to_dict(), quickbooks_preferences={'AccountingPreferences': {}})
+    assert prepare_post(preview, '38.38')['expected_total'] == '38.38'
+    assert preview['lines'][-1]['amount'] == '-2.02'
+    report['other_discount_rate'] = '4'
+    with pytest.raises(DataError, match='discrepancy'):
+        prepare_post(preview, '38.38')
+    for rate in ('', '4%', '5.02%'):
+        with pytest.raises(DataError, match='line/footer discrepancy'):
+            parse_commercial(html.replace('>5%<', f'>{rate}<'))
+
+
 def test_sap_discounts_with_separate_groups(sap_cash_memo_html):
     html = sap_cash_memo_html.replace(
         '<td>Discount</td><td></td><td></td><td>4.00</td>',

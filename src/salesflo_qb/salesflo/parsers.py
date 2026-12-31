@@ -7,7 +7,7 @@ from datetime import datetime
 
 from bs4 import BeautifulSoup
 
-from ..domain import DataError, Details, Issue, Line, SourceInvoice, decimal_value, normalize
+from ..domain import DataError, Details, Issue, Line, RetryableRead, SourceInvoice, decimal_value, normalize
 
 
 class SessionExpired(DataError):
@@ -127,7 +127,7 @@ def parse_details(text: str) -> Details:
                 candidates.append((table, row))
                 break
     if len(candidates) != 1:
-        raise DataError("Expected exactly one recognized seven-column SKU table; source layout needs review")
+        raise RetryableRead(f"Invoice details: expected exactly one recognized seven-column SKU table, found {len(candidates)}. Check the layout if this persists.")
     table, header = candidates[0]
     lines = []
     started = False

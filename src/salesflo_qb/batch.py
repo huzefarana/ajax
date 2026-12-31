@@ -1,8 +1,9 @@
 """Date-filtered invoice review and selected imports, independent of the GUI."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, replace
+from concurrent.futures import ThreadPoolExecutor
+from queue import Empty, SimpleQueue
 from contextlib import ExitStack, closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -12,11 +13,11 @@ import sqlite3
 from time import monotonic
 
 from .config import Config
-from .domain import DataError, FetchCancelled, Invoice, canonical_json, check_fetch_cancelled, digest
+from .domain import DataError, FetchCancelled, Invoice, RetryableRead, canonical_json, check_fetch_cancelled, digest
 from .invoice_preview import (SUPPORTED_ADVANCE_TAX_TYPES, SUPPORTED_DISCOUNT_TYPES, build_preview,
                               list_sources, settlement_adjustment)
 from .posting import SUPPORTED_PRODUCT_TYPES, candidates, company_key, desktop_write_once, matching_lines, post_once, prepare_post
-from .salesflo.client import Client
+from .salesflo.client import Client, FetchMetrics
 from .salesflo.commercial import advance_tax_info, parse_commercial, report_decimal
 from .salesflo.parsers import SessionExpired, parse_details
 from .salesflo.payments import Payment, attach_settlements
@@ -46,6 +47,13 @@ def parse_date(raw):
         raise DataError('Enter dates as DD/MM/YYYY, for example 25/11/2026') from None
 
 
+def _duration(seconds):
+    if seconds is None:
+        return 'estimating'
+    minutes, seconds = divmod(int(seconds), 60)
+    return f'{minutes:02d}:{seconds:02d}'
+
+
 def settled_sources(client, start, end, stop=None):
     dates, earliest_load = client.settlement_window(start, end)
     check_fetch_cancelled(stop)
@@ -72,6 +80,7 @@ class ReviewRow:
     cohort: tuple = ()
     blocked: bool = False
     payment: Payment | None = None
+    retryable: bool = False
 
     @property
     def amount(self):
@@ -155,6 +164,8 @@ class BatchService:
         self.posting_db = Path(posting_db) if posting_db is not None else paths.posting_db()
         self.client_factory = client_factory
         self._salesflo = None
+        self.metrics = FetchMetrics()
+        self._retry_batch = None
         self.session_warning = ''
         if inspector is None:
             from .quickbooks.reader import QuickBooksReader
@@ -193,6 +204,8 @@ class BatchService:
                 # Reuse the connection, never evidence from a previous operation.
                 client.ledgers = None
                 client.stop = None
+                client.metrics = None
+                client.defer_retries = False
         except Exception:
             self.close_salesflo()
             raise
@@ -281,10 +294,24 @@ class BatchService:
         self._catalog = None
 
     def read_row(self, client, source, stop=None):
-        invoice = Invoice(source, parse_details(client.details(source.source_id)))
+        details = client.details(source.source_id)
+        try:
+            parsed = parse_details(details)
+            if any(issue.code in ('no_lines', 'incomplete_line', 'invalid_footer') for issue in parsed.issues):
+                raise RetryableRead('Invoice details: incomplete SKU rows or missing total.')
+        except RetryableRead:
+            if getattr(client, 'metrics', None):
+                client.metrics.invalid_response('Invoice details')
+            raise
+        invoice = Invoice(source, parsed)
         check_fetch_cancelled(stop)
         html = client.invoice_report(source.source_id)
-        report = parse_commercial(html)
+        try:
+            report = parse_commercial(html)
+        except RetryableRead:
+            if getattr(client, 'metrics', None):
+                client.metrics.invalid_response('Invoice report')
+            raise
         check_fetch_cancelled(stop)
         row = ReviewRow(source, invoice, report)
         row.payment = client.payment(source)
@@ -337,7 +364,7 @@ class BatchService:
             self.close()
             raise
 
-    def _read_invoices(self, client, sources, progress, stop):
+    def _read_invoices(self, client, sources, progress, stop, *, retry_only=False):
         def read(worker, source):
             check_fetch_cancelled(stop)
             try:
@@ -345,56 +372,135 @@ class BatchService:
             except (SessionExpired, FetchCancelled):
                 raise
             except DataError as error:
-                row = ReviewRow(source)
-                row.reason = str(error)
-                return row
+                return ReviewRow(source, reason=str(error), retryable=isinstance(error, RetryableRead))
 
         if not sources:
             return []
-        total = len(sources)
-        rows = [None] * total
+        rows = [None] * len(sources)
+        started = monotonic()
         with ExitStack() as stack:
+            if isinstance(client, Client):
+                stack.callback(setattr, client, 'defer_retries', client.defer_retries)
+                client.defer_retries = True
             workers = [client]
-            if hasattr(client, 'invoice_worker'):
-                for _ in range(min(5, total) - 1):
-                    workers.append(stack.enter_context(closing(client.invoice_worker())))
-            progress(f'Reading invoice details: 0 of {total} completed ({len(workers)} active)')
-            # Only one outstanding job per session. Join before closing sessions.
-            with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+            if not retry_only and len(sources) > 1 and hasattr(client, 'invoice_worker'):
+                workers.append(stack.enter_context(closing(client.invoice_worker())))
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(workers)))
+
+            def run(indices, retrying):
+                total = len(indices)
+                phase_start = monotonic()
+                limit = 1 if retrying else len(workers)
+                completed = failures = consecutive = 0
                 pending = {}
-                queued = iter(enumerate(sources))
-                available = workers
-                completed = 0
+                finished = SimpleQueue()
+                queued = iter(indices)
+
+                def report():
+                    now = monotonic()
+                    eta = (now - phase_start) * (total - completed) / completed if completed else None
+                    operation = self.metrics.operations()
+                    cooldown = getattr(client, 'cooldown', None)
+                    if cooldown and cooldown.until > now:
+                        operation = f'Paused {cooldown.until - now:.0f}s'
+                    label = 'Retrying invoice' if retrying else 'Reading invoice'
+                    progress(f'{label} {completed} of {total}  |  Read {completed-failures}  |  Failed {failures}'
+                             f'  |  Remaining {total-completed}  |  Workers {len(pending)}'
+                             f'  |  Elapsed {_duration(now-started)}  |  ETA {_duration(eta)}'
+                             + (f'  |  {operation}' if operation else ''))
+
                 while completed < total:
-                    for worker, (index, source) in zip(available, queued):
+                    check_fetch_cancelled(stop)
+                    for worker in workers[:limit]:
+                        if len(pending) >= limit or any(w is worker for _, w in pending.values()):
+                            continue
+                        index = next(queued, None)
+                        if index is None:
+                            break
+                        if retrying:
+                            self.metrics.retries += 1
+                        future = pool.submit(read, worker, sources[index])
+                        pending[future] = (index, worker)
+                        future.add_done_callback(finished.put)
+                    report()
+                    try:
+                        future = finished.get(timeout=1)
+                    except Empty:
+                        continue
+                    while True:
+                        index, _ = pending.pop(future)
                         check_fetch_cancelled(stop)
-                        pending[pool.submit(read, worker, source)] = (index, worker)
-                    available = []
-                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        index, worker = pending.pop(future)
-                        rows[index] = future.result()
-                        check_fetch_cancelled(stop)
-                        available.append(worker)
+                        row = future.result()
+                        if row.retryable:
+                            consecutive += 1
+                            if consecutive >= 2:
+                                limit = 1
+                                if hasattr(client, 'cooldown'):
+                                    client.cooldown.defer(3)
+                                consecutive = 0
+                            if retrying:
+                                previous = rows[index]
+                                if previous:
+                                    row.reason = f'First read: {previous.reason} Retry: {row.reason}'
+                                row.reason += ' Use Retry failed invoices.'
+                        else:
+                            consecutive = 0
+                        rows[index] = row
+                        failures += bool(row.reason)
                         completed += 1
-                        progress(f'Reading invoice {completed} of {total}: {sources[index].invoice_number}')
+                        try:
+                            future = finished.get_nowait()
+                        except Empty:
+                            break
+                report()
+
+            run(range(len(sources)), retry_only)
+            if not retry_only:
+                failed = [i for i, row in enumerate(rows) if row.retryable]
+                if failed:
+                    run(failed, True)
         return rows
 
     def fetch(self, start, end, progress=lambda message: None, stop=None):
+        return self._fetch(start, end, progress, stop, None)
+
+    def retry_failed(self, start, end, progress=lambda message: None, stop=None):
+        if not self._retry_batch or self._retry_batch[:2] != (start, end) or not self.rows:
+            raise DataError('Fetch these settlement dates before retrying.')
+        return self._fetch(start, end, progress, stop, self._retry_batch[2])
+
+    def _fetch(self, start, end, progress, stop, previous):
         if not isinstance(start, date) or not isinstance(end, date) or start > end:
             raise DataError('The start date must be on or before the end date')
         self.rows = []
+        self._retry_batch = None
+        self.metrics = FetchMetrics()
         check_fetch_cancelled(stop)
         progress('Checking QuickBooks company…')
         self.connect()
         check_fetch_cancelled(stop)
         with self.salesflo_client(stop) as client:
+            if isinstance(client, Client):
+                client.metrics = self.metrics
             progress('Reading Salesflo settlement dates…')
             sources = settled_sources(client, start, end, stop)
             with self.store(self.review_db) as store:
                 self.cash_id = store.cash_customer(company_key(self.company_file))
-            rows = self._read_invoices(client, sources, progress, stop)
+            if previous is None:
+                rows = self._read_invoices(client, sources, progress, stop)
+            else:
+                cached = {row.source.key: row for row in previous}
+                if len(cached) != len(sources) or any(
+                        s.key not in cached or cached[s.key].source != s for s in sources):
+                    raise DataError('Salesflo invoice list changed. Fetch the complete date range again.')
+                failed = [s for s in sources if cached[s.key].retryable]
+                fresh = self._read_invoices(client, failed, progress, stop, retry_only=True)
+                cached.update((r.source.key, r) for r in fresh)
+                rows = [cached[s.key] for s in sources]
         check_fetch_cancelled(stop)
+        # Daily cash holds mutate rows. Keep the original evidence separate
+        # so a successful retry can rebuild the complete settlement group.
+        originals = [replace(r) for r in rows] if any(r.retryable for r in rows) else None
         self.rows = cash.partition(rows, sources, self.cash_id, self.business_id) if self.cash_id else rows
         try:
             if self.rows:
@@ -404,8 +510,10 @@ class BatchService:
                 self._header_snapshot = False
             result = self.refresh(stop=stop)
             check_fetch_cancelled(stop)
+            if originals:
+                self._retry_batch = (start, end, originals)
             return result
-        except FetchCancelled:
+        except Exception:
             self.rows = []
             raise
 

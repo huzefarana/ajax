@@ -8,7 +8,7 @@ from threading import Lock
 
 from bs4 import BeautifulSoup
 
-from ..domain import DataError, normalize
+from ..domain import DataError, RetryableRead, normalize
 from .commercial import report_decimal
 
 
@@ -69,7 +69,7 @@ def parse_ledger(html, code):
     if (len(rows) < 3 or len(rows[0]) != 11 or rows[0][1] != 'Store'
             or rows[0][3:8] != ['Trans. Date', 'Trans. Type', 'Trans. Reference', 'Ref. Invoice', 'Trans. Received From']
             or rows[0][-1] != 'Trans. Amount' or len(rows[-1]) != 2 or rows[-1][0] != 'Total'):
-        raise DataError('Missing or incomplete Salesflo store ledger. Verify Payment Collection.')
+        raise RetryableRead('Missing or incomplete Salesflo store ledger. Verify Payment Collection.')
     entries = rows[1:-1]
     for row in entries:
         if len(row) != 11 or not re.search(r'\[\s*' + re.escape(code) + r'\s*\]$', row[1]):
@@ -141,6 +141,10 @@ class StoreLedgers:
             html = self.client._request('POST', {}, {'attribute': '1', 'module': 'Store_Credit_Recovery'},
                                         path='/OB/credit/attributes.php')
             options = BeautifulSoup(html, 'html.parser').select('#loadform option')
+            if not any(o.get('value', '').isdigit() for o in options):
+                if getattr(self.client, 'metrics', None):
+                    self.client.metrics.invalid_response('Distributor lookup')
+                raise RetryableRead('Distributor lookup returned no usable options.')
             self.cache.distributors = [(normalize(o.get_text(' ', strip=True)), o.get('value', '')) for o in options]
         matches = [value for name, value in self.cache.distributors if name == normalize(label) and value.isdigit()]
         if len(matches) != 1:
@@ -159,7 +163,10 @@ class StoreLedgers:
                 raise ValueError
             return [r['cell'] for r in data['rows']]
         except (TypeError, KeyError, ValueError):
-            raise DataError('Salesflo returned an invalid payment lookup.') from None
+            stage = 'Customer lookup' if module == 'Store_Credit_Recovery' else 'Settlements'
+            if getattr(self.client, 'metrics', None):
+                self.client.metrics.invalid_response(stage)
+            raise RetryableRead(f'{stage} returned an invalid payment lookup. Expected a page of Salesflo rows.') from None
 
     def settlement_window(self, start=None, end=None):
         # This grid can repeat page one and report 100 records even when it
@@ -209,6 +216,11 @@ class StoreLedgers:
             form = {'type': 'ViewStoreLedger', 'distid': dist, 'storeid': sid, 'bshow': '1',
                     'from': start.strftime('%B %d, %Y'), 'to': today.strftime('%B %d, %Y')}
             html = self.client._request('POST', {}, form, path='/OB/home/get.php')
-            self.entries[key] = parse_ledger(html, code)
+            try:
+                self.entries[key] = parse_ledger(html, code)
+            except RetryableRead:
+                if getattr(self.client, 'metrics', None):
+                    self.client.metrics.invalid_response('Customer ledger')
+                raise
         entries = self.entries[key]
         return match_payment(entries, source.invoice_number, bool(source.settlement_date))

@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 from bs4 import BeautifulSoup
 
-from ..domain import DataError, decimal_value, normalize
+from ..domain import DataError, RetryableRead, decimal_value, normalize
 from .parsers import check_login, label_key
 
 
@@ -68,7 +68,7 @@ def parse_commercial(text: str) -> dict:
     soup = BeautifulSoup(text, "html.parser")
     tables = soup.select("table#report")
     if len(tables) != 1:
-        raise DataError("Expected one commercial invoice table")
+        raise RetryableRead(f"Expected one commercial invoice table, found {len(tables)}. Check the printable report if this persists.")
     table = tables[0]
     rows = [r for r in table.find_all("tr") if r.find_parent("table") is table]
     if not rows:
