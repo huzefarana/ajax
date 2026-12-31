@@ -507,6 +507,41 @@ def test_sap_cash_memo_reconciles_independently_rounded_footer(preview_inputs, s
         parse_commercial(html.replace('<td>20.00</td>', '<td>60.00</td>'))
 
 
+def test_sap_one_paisa_line_rounding_preserves_discount_and_total(preview_inputs, sap_cash_memo_html):
+    from salesflo_qb.posting import prepare_post
+
+    html = sap_cash_memo_html.replace('>18.45<', '>18.46<')
+    commercial = parse_commercial(html)
+    invoice, _, qb, kwargs = copy.deepcopy(preview_inputs)
+    invoice.details.lines[0].total_raw = '18.46'
+    preview = build_preview(invoice, commercial, qb, **kwargs)
+    assert [row['amount'] for row in preview['lines'] if row['kind'] == 'discount'] == ['-4.64']
+    assert preview['calculated_total'] == '55.36'
+    preview.update(source_invoice=invoice.to_dict(), quickbooks_preferences={'AccountingPreferences': {}})
+    assert prepare_post(preview, '55.36')['expected_total'] == '55.36'
+    invoice.details.lines[0].total_raw = '18.43'
+    with pytest.raises(DataError, match=r'SKU00001 net mismatch.*difference 0\.03'):
+        build_preview(invoice, commercial, qb, **kwargs)
+
+
+def test_sap_one_paisa_discount_rounding(sap_cash_memo_html):
+    html = sap_cash_memo_html.replace('>1.55<', '>1.54<')
+    assert parse_commercial(html)['totals']['total discount'] == '4.64'
+
+
+@pytest.mark.parametrize('old,new,error', [
+    ('>18.45<', '>18.47<', r'SKU00001 net mismatch.*18\.45.*18\.47.*difference 0\.02'),
+    ('>18.45<', '>18.43<', r'SKU00001 net mismatch.*difference 0\.02'),
+    ('>1.55<', '>1.53<', r'SKU00001 discount mismatch.*difference 0\.02'),
+    ('>1.55</td><td>18.45<', '>1.54</td><td>18.47<', 'SKU00001 net after scheme'),
+    ('>55.36<', '>55.35<', 'footer amounts do not reconcile'),
+    ('>2</td><td>10.00<', '>2.5</td><td>10.00<', 'SKU00001 requires a positive whole quantity'),
+])
+def test_sap_rejects_unexplained_rounding(sap_cash_memo_html, old, new, error):
+    with pytest.raises(DataError, match=error):
+        parse_commercial(sap_cash_memo_html.replace(old, new))
+
+
 def test_sap_discounts_with_separate_groups(sap_cash_memo_html):
     html = sap_cash_memo_html.replace(
         '<td>Discount</td><td></td><td></td><td>4.00</td>',

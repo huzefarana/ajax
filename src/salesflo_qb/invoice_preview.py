@@ -166,6 +166,15 @@ def build_preview(invoice, commercial, qb, *, company_file, customer_name, item_
         report_line = candidates[0]
         rate = decimal_value(line.price_ex_tax_raw)
         gross = line.quantity * rate
+        if commercial.get('template') == SAP_TEMPLATE:
+            for field, expected, actual, tolerance in (
+                ('quantity', line.quantity, report_decimal(report_line['unit']), 0),
+                ('unit price', rate, report_decimal(report_line['tp per unit exc.tax']), 0),
+                ('net', line.total, report_decimal(report_line['net amount']), Decimal('0.005')),
+            ):
+                if abs(expected - actual) > tolerance:
+                    raise DataError(f'{line.sku} {field} mismatch. Invoice details {expected}, '
+                                    f'SAP memo {actual}, difference {abs(expected - actual)}.')
         if piece_only and (line.quantity != report_decimal(report_line['unit'])
                         or decimal_value(line.price_tax_raw) != 0
                         or decimal_value(line.price_with_tax_raw) != rate):

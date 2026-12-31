@@ -8,6 +8,7 @@ from .parsers import label_key
 
 
 SAP_TEMPLATE = 'sap-cash-memo-v1'
+LINE_TOLERANCE = Decimal('0.01')
 SAP_COLUMNS = ('sr.#', 'sap code', 'sku code', 'sap product description', 'weight ml/gm',
                'qty in units', 'trade price', 'scheme/t.o discount', 'other discounts',
                'accumulative discount', 'total net amount')
@@ -30,6 +31,13 @@ def _fields(rows, required):
     if any(not fields.get(key) for key in required):
         raise DataError('SAP cash memo fields are missing')
     return fields
+
+
+def _check_line_amount(code, field, expected, actual):
+    difference = abs(actual - expected)
+    if difference > LINE_TOLERANCE:
+        raise DataError(f'SAP cash memo {code} {field} mismatch. Expected {expected}, '
+                        f'reported {actual}, difference {difference}.')
 
 
 def parse_sap(soup, rows, headers):
@@ -59,9 +67,17 @@ def parse_sap(soup, rows, headers):
         codes.add(int(sku[1]))
         quantity, rate, scheme, other, discount, net = (report_decimal(raw[key]) for key in SAP_COLUMNS[5:])
         gross = quantity * rate
-        if (quantity <= 0 or quantity != quantity.to_integral_value() or min(rate, scheme, other, net) < 0
-                or scheme + other != discount or gross - discount != net):
-            raise DataError('SAP cash memo line quantities, prices or discounts do not reconcile')
+        code = raw['sku code']
+        if quantity <= 0 or quantity != quantity.to_integral_value():
+            raise DataError(f'SAP cash memo {code} requires a positive whole quantity, reported {quantity}.')
+        if min(rate, scheme, other, discount, net) < 0 or discount > gross:
+            raise DataError(f'SAP cash memo {code} invalid amounts. Gross {gross}, scheme {scheme}, '
+                            f'other discount {other}, total discount {discount}, net {net}.')
+        # Independently rounded display fields may differ by one paisa.
+        # Check both paths to prevent two rounding allowances from stacking.
+        _check_line_amount(code, 'discount', scheme + other, discount)
+        _check_line_amount(code, 'net', gross - discount, net)
+        _check_line_amount(code, 'net after scheme and other discounts', gross - scheme - other, net)
         source_lines.append(raw)
         items.append({'product code/description': sku[1] + ' ' + description, 'ctn': '0',
                       'unit': raw['qty in units'], 'tp per unit exc.tax': raw['trade price'],
@@ -74,7 +90,8 @@ def parse_sap(soup, rows, headers):
         line_sum = sum(report_decimal(line[key]) for line in source_lines)
         tolerance = Decimal('0.01') if key in rounded_fields else Decimal('0')
         if abs(report_decimal(raw) - line_sum) > tolerance:
-            raise DataError('SAP cash memo line/footer discrepancy: ' + key)
+            raise DataError(f'SAP cash memo line/footer discrepancy: {key}. '
+                            f'Lines {line_sum}, footer {raw}, difference {abs(report_decimal(raw) - line_sum)}.')
     gross = sum(Decimal(item['gross amount']) for item in items)
     discount = report_decimal(footer['accumulative discount'])
     net = report_decimal(footer['total net amount'])
